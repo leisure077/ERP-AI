@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # --------------------------------------------------------------------------
 # 常量
@@ -420,6 +420,25 @@ def supported_tools() -> List[str]:
     return sorted(POLICY)
 
 
+def build_citations_detail(
+    tool_name: str, payload: Dict[str, Any], ctx: CitationContext
+) -> Tuple[List[Citation], int]:
+    """生成 citation 列表，并返回截断前的总数。
+
+    第二个返回值是必需的：截断若不声不响，模型只会引用前 50 条，
+    而聚合数字（total、缺口合计）是全量算的，两者对不上时读者无从判断
+    是数据错还是引用少。调用方据此注入 ``citations_truncated``。
+    """
+    if not isinstance(payload, dict) or payload.get("error"):
+        return [], 0
+    builder = POLICY.get(tool_name)
+    if builder is None:
+        return [], 0
+
+    citations = [c for c in builder(payload, ctx) if c.id and not c.id.endswith(":None")]
+    return citations[:MAX_CITATIONS_PER_RESULT], len(citations)
+
+
 def build_citations(
     tool_name: str, payload: Dict[str, Any], ctx: CitationContext
 ) -> List[Citation]:
@@ -429,11 +448,4 @@ def build_citations(
     调用方应保持 payload 原样，不要注入空数组——空数组会被模型误读为
     "这里本来就没有可引用的数据"。
     """
-    if not isinstance(payload, dict) or payload.get("error"):
-        return []
-    builder = POLICY.get(tool_name)
-    if builder is None:
-        return []
-
-    citations = [c for c in builder(payload, ctx) if c.id and not c.id.endswith(":None")]
-    return citations[:MAX_CITATIONS_PER_RESULT]
+    return build_citations_detail(tool_name, payload, ctx)[0]

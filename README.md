@@ -243,9 +243,29 @@ python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供
   为每个子 Agent 挂同一个中间件并追加同一份引用规范，且打标时写入会话级注册表，
   校验以注册表为准，避免把"子 Agent 引用过的 id"误判为编造。
 - 空结果、错误返回、图表/搜索/记忆类工具一律不打标。
+- 引用上限 50 条/工具结果。超出时结果里出现 `citations_truncated`（`returned` / `available`），
+  避免"引用 50 条、聚合数字按 51 算"被误读成数据错误。
+- 无效引用本轮只有一种措辞：「该引用未在本次会话的工具结果中出现」。
+  「来自更早的会话」需要持久化引用索引才能断言，未做，也不写走不到的分支。
 - `what_if: true`（推演基准日）的 citation 渲染为「推演」标签，且不得与实盘引用混排在同一段结论里。
 
-完整设计与降级策略见 [`docs/CITATION.md`](docs/CITATION.md)，测试：`python -m unittest src.test.test_citations`（24 项）。
+### 链路
+
+```
+工具结果 ──中间件打标──▶ citations[] ──模型引用──▶ [cite: id]
+                                                    │
+                         后端解析 + 按注册表校验 + 每条消息从 1 编号
+                                                    ▼
+              SSE done: {citations, invalid_citations, citation_verified}
+              display_messages: citations[] 随消息落库（index 一并存）
+                                                    ▼
+                          前端只渲染快照，不查库、不补算
+```
+
+每条消息独立编号；同一 id 在一次回答内复用序号。后端不改写正文（Markdown 里含代码块与链接，
+服务端正则替换一旦漏转义就会破坏内容且无法回滚），只给出 id→序号的映射。
+
+完整设计与降级策略见 [`docs/CITATION.md`](docs/CITATION.md)，测试：`python -m unittest src.test.test_citations src.test.test_citation_render`（26 + 17 项）。
 
 ## 三层记忆
 
@@ -291,14 +311,15 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 | 审查路由 | `evals/review_routing` v2：200 条（50 场景族 × 4 句） | 样本就绪，未跑 |
 | 组件回归 | 沙箱生命周期、记忆分层、混合审查 | 离线测试，全绿 |
 
-离线测试共 **172 项**：
+离线测试共 **191 项**：
 
 ```bash
 python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
 python -m unittest src.test.test_business_rules        # 21  业务规则引擎
 python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器
 python -m unittest src.test.test_patrol                # 17  主动巡检口径一致性
-python -m unittest src.test.test_citations             # 24  引用溯源策略与打标
+python -m unittest src.test.test_citations             # 26  引用策略与打标
+python -m unittest src.test.test_citation_render       # 17  引用编号与持久化
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
 python -m src.test.test_memory_layer                   # 34  三层记忆
@@ -330,6 +351,7 @@ src/
 │   ├── business_rules.py       # ★ 规则判定引擎
 │   ├── business_rules.yaml     # ★ 规则声明
 │   ├── citation_policy.py      # ★ 引用策略表（25 个工具的打标规则）
+│   ├── citation_render.py      # ★ 引用解析、校验与编号（每条消息从 1）
 │   ├── memory/                 # 三层记忆 + 系统提示词
 │   ├── subagents/configs/      # 子Agent（YAML 声明式）
 │   └── tools/                  # 图表/文档/搜索/HITL/记忆工具

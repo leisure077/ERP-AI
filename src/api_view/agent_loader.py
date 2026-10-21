@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from datetime import datetime
 
+from ..agent.citation_render import normalize_history_message
 from ..agent.log_utils import web_logger
 from ..agent.schema import ProcurementContext
 from .web_config import get_db
@@ -166,10 +167,16 @@ class AgentLoader:
         )
 
     async def get_display_messages(self, thread_id: str) -> list:
-        """获取前端展示消息"""
+        """获取前端展示消息。
+
+        citations 是 Commit B 才进入持久化的字段，库里必然存在没有它的老消息。
+        这里统一补齐为空列表，让前端只需判断长度，不必区分"字段缺失"与"空引用"；
+        老消息因此不渲染脚注区（长度 0），正文原样返回。
+        """
         db = get_db()
         doc = await db.display_messages.find_one({"thread_id": thread_id})
-        return doc.get("messages", []) if doc else []
+        messages = doc.get("messages", []) if doc else []
+        return [normalize_history_message(m) for m in messages]
 
     async def save_conversation(self, thread_id: str, user_id: str, title: str = "新对话"):
         """保存/更新会话记录"""

@@ -29,7 +29,11 @@ from typing import Any, Dict, List, Optional, Set
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
-from ..citation_policy import Citation, CitationContext, build_citations
+from ..citation_policy import (
+    Citation,
+    CitationContext,
+    build_citations_detail,
+)
 from ..log_utils import middleware_logger
 from ...mcp_server.adapters import get_adapter
 from ...mcp_server.adapters.efficacy import resolve_as_of
@@ -173,11 +177,20 @@ class CitationMiddleware(AgentMiddleware):
             what_if = False
 
         ctx = CitationContext(as_of=as_of, what_if=what_if)
-        citations = build_citations(self._tool_name(request), payload, ctx)
+        citations, available = build_citations_detail(
+            self._tool_name(request), payload, ctx
+        )
         if not citations:
             return result
 
         payload["citations"] = [c.to_dict() for c in citations]
+        # 截断必须可发现：否则模型只引用前 50 条，而聚合数字是全量，
+        # 读者会以为数据对不上。只在真的截断时出现，避免每条结果都带噪音。
+        if available > len(citations):
+            payload["citations_truncated"] = {
+                "returned": len(citations),
+                "available": available,
+            }
         self.registry.record(_thread_id(request), citations)
         middleware_logger.info(
             f"Citations tagged for {self._tool_name(request)}: {len(citations)}"

@@ -343,5 +343,39 @@ class SubagentCitationWiringTests(unittest.TestCase):
         self.assertIn(CITATION_GUIDE, spec["system_prompt"])
 
 
+class TruncationTests(unittest.TestCase):
+    """引用被截断时必须可发现，否则引用条数与聚合数字对不上。"""
+
+    def setUp(self):
+        factory.reset_adapter()
+        self.registry = CitationRegistry()
+        self.middleware = CitationMiddleware(registry=self.registry)
+        from src.mcp_server.server_main import mcp
+
+        self.mcp = mcp
+
+    def _call_through(self, name: str, args: dict) -> dict:
+        async def handler(_request):
+            res = await self.mcp.call_tool(name, args)
+            return ToolMessage(content=res.content[0].text, tool_call_id="c1", name=name)
+
+        out = run(self.middleware.awrap_tool_call(_Request(name, args), handler))
+        return json.loads(out.content.split("【业务规则提示】")[0])
+
+    def test_truncation_is_discoverable(self):
+        data = self._call_through("stock_expiring", {"days": 30})
+
+        self.assertGreater(data["total"], 50, "样本不足以触发截断，该断言失去意义")
+        self.assertEqual(len(data["citations"]), 50)
+        self.assertEqual(data["citations_truncated"]["returned"], 50)
+        # available 必须等于工具给出的全量，读者据此判断引用没覆盖全
+        self.assertEqual(data["citations_truncated"]["available"], data["total"])
+
+    def test_no_truncation_field_when_complete(self):
+        data = self._call_through("stock_summary", {})
+        self.assertNotIn("citations_truncated", data)
+        self.assertTrue(data["citations"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

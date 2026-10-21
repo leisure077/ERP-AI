@@ -10,7 +10,7 @@
 """
 import json
 import uuid
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from langgraph.types import Command
 
 from ..agent_loader import agent_loader
+from ...agent.citation_render import RenderedAnswer, render_answer
 from ...agent.schema import ChatRequest, ResumeRequest
 from ...agent.log_utils import web_logger
 
@@ -27,6 +28,25 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 def sse_event(event: str, data: dict) -> str:
     """格式化 SSE 事件（严格遵循 event:/data: 协议）"""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _render_citations(thread_id: str, content: str) -> Optional[RenderedAnswer]:
+    """把回答正文里的 [cite:] 解析成带序号的脚注数据。
+
+    渲染失败不得让整条回答失败——宁可没有脚注，也不能吞掉正文。
+    """
+    try:
+        return render_answer(content, thread_id)
+    except Exception as exc:
+        web_logger.warning(f"Citation render failed for thread {thread_id}: {exc}")
+        return None
+
+
+def _citation_event_fields(rendered: Optional[RenderedAnswer]) -> dict:
+    """done 事件里随消息下发的引用字段。"""
+    if rendered is None:
+        return {"citations": [], "invalid_citations": [], "citation_verified": False}
+    return rendered.to_dict()
 
 
 # Harness 阶段 → 前端展示文案
@@ -187,17 +207,26 @@ async def stream_chat_response(
                                     })
 
                         # 保存当前累积的消息
+                        rendered = _render_citations(thread_id, assistant_content)
                         if assistant_content:
                             display_messages.append({
                                 "id": str(uuid.uuid4()),
                                 "role": "assistant",
                                 "content": assistant_content,
                                 "toolCalls": tool_calls_buffer,
+                                # citations 必须随消息落库：前端渲染只用快照，
+                                # 不查库、不在渲染时补算（docs/CITATION.md ⑤）
+                                "citations": rendered.citations if rendered else [],
+                                "invalidCitations": rendered.invalid if rendered else [],
                                 "timestamp": datetime.now().isoformat(),
                             })
                         await agent_loader.save_display_messages(thread_id, display_messages)
                         await agent_loader.save_harness_trace(thread_id, harness_trace)
-                        yield sse_event("done", {"thread_id": thread_id, "interrupted": True})
+                        yield sse_event("done", {
+                            "thread_id": thread_id,
+                            "interrupted": True,
+                            **_citation_event_fields(rendered),
+                        })
                         return
                 continue
 
@@ -330,12 +359,16 @@ async def stream_chat_response(
                     yield sse_event("token", {"content": content, "source": source})
 
         # ===== 流正常结束 =====
+        rendered = _render_citations(thread_id, assistant_content)
         if assistant_content:
             display_messages.append({
                 "id": str(uuid.uuid4()),
                 "role": "assistant",
                 "content": assistant_content,
                 "toolCalls": tool_calls_buffer if tool_calls_buffer else None,
+                # 与中断路径一致：引用随消息持久化，历史加载直接可渲染
+                "citations": rendered.citations if rendered else [],
+                "invalidCitations": rendered.invalid if rendered else [],
                 "timestamp": datetime.now().isoformat(),
             })
 
@@ -347,7 +380,11 @@ async def stream_chat_response(
             title = message[:20] + "..." if len(message) > 20 else message
             await agent_loader.save_conversation(thread_id, user_id, title)
 
-        yield sse_event("done", {"thread_id": thread_id, "interrupted": False})
+        yield sse_event("done", {
+            "thread_id": thread_id,
+            "interrupted": False,
+            **_citation_event_fields(rendered),
+        })
 
     except Exception as e:
         web_logger.error(f"Stream error for thread {thread_id}: {e}", exc_info=True)
