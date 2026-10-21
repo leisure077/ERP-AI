@@ -188,9 +188,11 @@ def resolve_subagent_tools(configs: list[dict], all_tools: list[BaseTool]) -> li
     """将 tools 字符串通过子串匹配映射为实际工具对象
     
     匹配规则：pattern in tool.name（子串包含匹配）
-    例如："supplier" 会匹配 "supplier_query", "supplier_page", "supplier_get"
-    
-    这种设计允许用户在配置文件中只写 "supplier"，就能自动匹配所有相关工具
+    例如："supplier" 会匹配 "supplier_search", "supplier_page", "supplier_get"
+
+    这种设计允许用户在配置文件中只写 "supplier"，就能自动匹配所有相关工具。
+    但子串兜底也可能误匹配（例如 "order" 会命中 "reorder_item"），
+    因此业务 YAML 中建议直接写精确工具名。
     
     Args:
         configs: 子Agent配置列表（来自 load_subagent_configs）

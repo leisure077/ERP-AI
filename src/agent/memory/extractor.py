@@ -48,17 +48,18 @@ IMPERATIVE_HINTS = ("用", "输出", "展示", "生成", "画", "来", "给我",
 
 _SUPPLIER_SPLIT_RE = re.compile(r"[，。；！？、,.;!?\s和及与()（）:：]+")
 _SUPPLIER_NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z0-9]{2,12})(?:供应商|公司|厂家|集团)")
-# "钱江摩托这两家供应商" 里的"这两家"是指示/量词，不是名字的一部分
+# "阿拉丁这几家供应商" 里的"这几家"是指示/量词，不是名字的一部分
 _SUPPLIER_TRAILING_NOISE = "这两那的几家等了的"
 
-_SUPPLIER_TOOLS = ("supplier_query", "supplier_get", "supplier_page")
+_SUPPLIER_TOOLS = ("supplier_search", "supplier_get", "supplier_page")
 
 # 任务类型关键词（与 harness_config.yaml 的 task_types 保持一致）
+# 注意：键名受 review_policy.py 的 Literal 约束，不可增删，只能改关键词。
 TASK_TYPE_KEYWORDS = {
-    "analysis": ("分析", "对比", "统计", "趋势", "报表", "图表", "报告", "评估"),
-    "order": ("下单", "采购", "订单", "新增", "修改", "审批", "创建"),
-    "inventory": ("库存", "入库", "出库", "盘点", "预警"),
-    "supplier": ("供应商", "供货", "信用"),
+    "analysis": ("分析", "对比", "统计", "趋势", "报表", "图表", "报告", "评估", "比价", "汇总"),
+    "order": ("下单", "采购", "采购单", "订单", "新增", "修改", "审批", "创建", "经费"),
+    "inventory": ("库存", "入库", "出库", "盘点", "预警", "效期", "临期", "过期", "批次", "开瓶"),
+    "supplier": ("供应商", "供货", "信用", "资质", "危化"),
 }
 
 
@@ -153,15 +154,15 @@ def _extract_supplier_names(text: str) -> List[str]:
 
 
 def _collect_tool_entities(messages: Sequence[Any]) -> Dict[str, List[str]]:
-    """从工具调用参数里收集实体（供应商、零部件），比正则稳。
+    """从工具调用参数里收集实体（供应商、试剂耗材），比正则稳。
 
     判定规则（按优先级）：
     1. 工具名含 supplier / 参数名含 supplier → 供应商
-    2. 工具名含 part / 参数名含 part → 零部件
+    2. 工具名含 item 或 sku / 参数名含 sku → 试剂耗材
     两者都命不上时忽略（比如 order_page 的 status 参数不是实体名）。
     """
     suppliers: List[str] = []
-    parts: List[str] = []
+    items: List[str] = []
     for message in messages:
         for call in _tool_calls_of(message):
             name = str(call.get("name") or "").lower()
@@ -176,10 +177,10 @@ def _collect_tool_entities(messages: Sequence[Any]) -> Dict[str, List[str]]:
                 if "supplier" in name or "supplier" in low:
                     if text not in suppliers:
                         suppliers.append(text)
-                elif "part" in name or "part" in low:
-                    if text not in parts:
-                        parts.append(text)
-    return {"suppliers": suppliers, "parts": parts}
+                elif "item" in name or "sku" in low:
+                    if text not in items:
+                        items.append(text)
+    return {"suppliers": suppliers, "items": items}
 
 
 def extract_preferences(

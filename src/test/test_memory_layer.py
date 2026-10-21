@@ -169,24 +169,24 @@ def test_extract_chart_and_output_preferences():
 def test_extract_recent_suppliers_from_tool_calls():
     """P0-2：README 写了但原来没实现的 recent_suppliers / recent_queries。"""
     messages = [
-        Msg("human", "查一下恒力机械的供货情况"),
+        Msg("human", "查一下阿拉丁的供货情况"),
         Msg("ai", "", tool_calls=[
-            {"name": "supplier_query", "args": {"name": "恒力机械"}},
-            {"name": "supplier_query", "args": {"name": "力帆实业"}},
+            {"name": "supplier_search", "args": {"keyword": "阿拉丁"}},
+            {"name": "supplier_search", "args": {"keyword": "百灵威"}},
         ]),
     ]
     updates = extract_preferences(messages)
-    assert "恒力机械" in updates.get("recent_suppliers", []), updates
+    assert "阿拉丁" in updates.get("recent_suppliers", []), updates
     assert updates.get("recent_queries"), updates
 
 
 @test
 def test_extract_supplier_fallback_regex():
     """正则兜底：要能剥掉"这两家"这类指示词，不能抽出一长串废话。"""
-    messages = [Msg("human", "对比一下春风动力和钱江摩托这两家供应商")]
+    messages = [Msg("human", "对比一下阿拉丁和百灵威这两家供应商")]
     updates = extract_preferences(messages)
     names = updates.get("recent_suppliers", [])
-    assert "钱江摩托" in names, updates
+    assert "百灵威" in names, updates
     assert all(len(n) <= 12 for n in names), names
 
 
@@ -525,19 +525,19 @@ def test_migration_not_blocked_by_unrelated_semantic():
 
 
 @test
-def test_part_args_do_not_leak_into_suppliers():
-    """回归：part_search 的参数不应混进 recent_suppliers。"""
+def test_item_args_do_not_leak_into_suppliers():
+    """回归：item_search 的参数不应混进 recent_suppliers。"""
     messages = [
-        Msg("human", "查一下恒力机械有没有刹车片"),
+        Msg("human", "查一下阿拉丁有没有甲醇"),
         Msg("ai", "", tool_calls=[
-            {"name": "part_search", "args": {"keyword": "刹车片"}},
-            {"name": "supplier_query", "args": {"name": "恒力机械"}},
+            {"name": "item_search", "args": {"keyword": "甲醇"}},
+            {"name": "supplier_search", "args": {"keyword": "阿拉丁"}},
         ]),
     ]
     updates = extract_preferences(messages)
     suppliers = updates.get("recent_suppliers", [])
-    assert "恒力机械" in suppliers, updates
-    assert "刹车片" not in suppliers, updates
+    assert "阿拉丁" in suppliers, updates
+    assert "甲醇" not in suppliers, updates
 
 
 @test
@@ -546,7 +546,7 @@ def test_consolidate_end_to_end():
     keeper = MemoryKeeper(store, "u1")
     messages = [
         Msg("human", "以后都用饼图"),
-        Msg("ai", "", tool_calls=[{"name": "supplier_query", "args": {"name": "恒力机械"}}]),
+        Msg("ai", "", tool_calls=[{"name": "supplier_search", "args": {"keyword": "阿拉丁"}}]),
         Msg("ai", "已生成对比报告。"),
     ]
     result = keeper.consolidate(messages, thread_id="t-42")
@@ -595,7 +595,7 @@ def test_subagent_tool_matching():
             return ""
 
     tools = [FakeTool(name=name) for name in
-             ("order_create", "order_page", "supplier_query", "reorder_item")]
+             ("order_create", "order_page", "supplier_search", "reorder_item")]
 
     specs = resolve_subagent_tools(
         [{"name": "sa", "description": "d", "system_prompt": "p", "tools": ["order"]}],
@@ -604,7 +604,7 @@ def test_subagent_tool_matching():
     matched = [t.name for t in specs[0]["tools"]]
     assert "order_create" in matched and "order_page" in matched, matched
     assert "reorder_item" not in matched, f"子串误命中: {matched}"
-    assert "supplier_query" not in matched, matched
+    assert "supplier_search" not in matched, matched
 
 
 @test
@@ -621,7 +621,7 @@ def test_middleware_smoke():
     store = FakeStore()
     messages = [
         Msg("human", "以后都用饼图"),
-        Msg("ai", "", tool_calls=[{"name": "supplier_query", "args": {"name": "恒力机械"}}]),
+        Msg("ai", "", tool_calls=[{"name": "supplier_search", "args": {"keyword": "阿拉丁"}}]),
         Msg("ai", "好的，已生成对比报告。"),
     ]
     state = {"messages": messages}

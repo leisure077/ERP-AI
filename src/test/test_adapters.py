@@ -277,5 +277,158 @@ class TestAdapterInterfaceAlignment(unittest.TestCase):
             factory.reset_adapter()
 
 
+class TestToolContract(unittest.TestCase):
+    """工具层契约测试。
+
+    与上面的 Adapter 测试不同，这里走 MCP 工具层（mcp.call_tool），
+    验证的是"模型实际看到什么"，即表 A 登记的键名与口径隔离。
+
+    每个用例前重置 Adapter 单例，避免写操作互相污染。
+    """
+
+    # 表 A 登记的 Consumable 返回键名。新增或删除字段时这里必须同步，
+    # 否则说明代码与字段对照表已经脱节。
+    EXPECTED_ITEM_KEYS = {
+        "item_id",
+        "sku",
+        "name",
+        "category",
+        "brand",
+        "catalog_no",
+        "spec",
+        "unit",
+        "ref_price",
+        "safety_stock",
+        "supplier_id",
+        "supplier_name",
+        "cas_no",
+        "purity",
+        "grade",
+        "storage",
+        "storage_label",
+        "hazard_class",
+        "hazard_label",
+        "is_hazardous",
+    }
+
+    def setUp(self):
+        from src.mcp_server.adapters import factory
+
+        factory.reset_adapter()
+        from src.mcp_server.server_main import mcp
+
+        self._mcp = mcp
+
+    def call(self, name: str, args: dict | None = None) -> dict:
+        import json
+
+        result = run(self._mcp.call_tool(name, args or {}))
+        return json.loads(result.content[0].text)
+
+    @staticmethod
+    def _pick_multi_lot_sku(adapter, min_total: int = 3) -> str:
+        """挑一个至少有两个可用批次、且可用总量足够的物料。"""
+        for item in adapter.consumables:
+            usable = [
+                lot for lot in adapter.lots
+                if lot.sku == item.sku and lot_state(lot, as_of=DEFAULT_AS_OF)["usable"]
+            ]
+            if len(usable) >= 2 and sum(lot.on_hand for lot in usable) >= min_total:
+                return item.sku
+        raise unittest.SkipTest("数据集中没有满足条件的多批次物料")
+
+    def test_stock_issue_matches_stock_lots_prefix(self):
+        """出库扣减的批次，必须等于 stock_lots 中可用批次按效期排序的前 N 个。
+
+        这条测试的意义在于钉死"查询与出库共用 efficacy.py"：
+        一旦有人给出库另写一套可用性判断或另一套排序，这里立刻失败。
+        """
+        from src.mcp_server.adapters import get_adapter
+
+        adapter = get_adapter()
+        sku = self._pick_multi_lot_sku(adapter)
+
+        lots = self.call("stock_lots", {"sku": sku})["records"]
+        usable = sorted(
+            (r for r in lots if r["usable"]), key=lambda r: r["lot_expiry"]
+        )
+        self.assertGreaterEqual(len(usable), 2)
+
+        # 故意跨越第一个批次，强制校验跨批次扣减
+        quantity = usable[0]["on_hand"] + 1
+
+        expected: list[str] = []
+        remaining = quantity
+        for record in usable:
+            if remaining <= 0:
+                break
+            # 与 adapter.issue_stock 保持一致：on_hand 为 0 的批次跳过、不记入扣减明细
+            take = min(record["on_hand"], remaining)
+            if take <= 0:
+                continue
+            expected.append(record["batch_no"])
+            remaining -= take
+
+        result = self.call("stock_issue", {"sku": sku, "quantity": quantity})
+        consumed = [c["batch_no"] for c in result["consumed"]]
+
+        self.assertEqual(result["short"], 0)
+        self.assertEqual(consumed, expected, f"实际扣减批次 {consumed} 与预期 {expected} 不一致")
+
+    def test_item_get_keys_match_contract(self):
+        """item_get 返回的键名必须与表 A 登记的一致。"""
+        from src.mcp_server.adapters import get_adapter
+
+        sku = get_adapter().consumables[0].sku
+        payload = self.call("item_get", {"sku": sku})
+
+        self.assertNotIn("error", payload)
+        actual = set(payload)
+        self.assertEqual(
+            actual,
+            self.EXPECTED_ITEM_KEYS,
+            "多出: %s / 缺少: %s"
+            % (sorted(actual - self.EXPECTED_ITEM_KEYS), sorted(self.EXPECTED_ITEM_KEYS - actual)),
+        )
+        self.assertEqual(payload["sku"], sku)
+
+    def test_item_get_unknown_sku_returns_error(self):
+        payload = self.call("item_get", {"sku": "NOT-EXIST"})
+        self.assertIn("error", payload)
+
+    def test_price_compare_is_ref_price_only(self):
+        """比价只认 ref_price，不因某品牌批次全部过期而改变结果。"""
+        from src.mcp_server.adapters import get_adapter
+        from src.mcp_server.adapters.efficacy import DEFAULT_AS_OF as AS_OF
+
+        before = self.call("item_price_compare", {"name_or_cas": "甲醇"})
+        self.assertGreaterEqual(before["count"], 2)
+        self.assertTrue(all("ref_price" in r for r in before["records"]))
+
+        # 把最便宜那个品牌的全部批次改成已过期，模拟"该品牌批次全废"
+        adapter = get_adapter()
+        cheapest_sku = before["cheapest"]["sku"]
+        affected = [lot for lot in adapter.lots if lot.sku == cheapest_sku]
+        self.assertTrue(affected)
+        for lot in affected:
+            lot.opened_at = None
+            lot.opened_expiry = None
+            lot.lot_expiry = "2025-01-01"  # 早于基准日，必然过期
+
+        # 库存侧确认已失效
+        lots_after = self.call("stock_lots", {"sku": cheapest_sku})
+        self.assertEqual(lots_after["usable_on_hand"], 0)
+
+        after = self.call("item_price_compare", {"name_or_cas": "甲醇"})
+
+        self.assertEqual(
+            [r["ref_price"] for r in before["records"]],
+            [r["ref_price"] for r in after["records"]],
+            "比价结果受库存效期影响，口径隔离被破坏",
+        )
+        self.assertEqual(before["cheapest"]["sku"], after["cheapest"]["sku"])
+        self.assertEqual(before["price_spread_pct"], after["price_spread_pct"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

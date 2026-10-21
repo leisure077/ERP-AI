@@ -50,7 +50,7 @@ async def test_simple_query(agent):
         print(f"    ⚠ 查询失败: {e}\n")
 
 
-async def test_supplier_query(agent):
+async def test_supplier_search(agent):
     """测试供应商查询"""
     print("[3] 测试供应商查询: '查询所有供应商'")
     config = {"configurable": {"thread_id": "test-e2e-002"}}
@@ -70,8 +70,8 @@ async def test_supplier_query(agent):
         print(f"    ⚠ 查询失败: {e}\n")
 
 
-async def test_inventory_warning(agent):
-    """测试库存预警"""
+async def test_stock_warning(agent):
+    """测试库存预警（可用量口径）"""
     print("[4] 测试库存预警: '查看库存预警'")
     config = {"configurable": {"thread_id": "test-e2e-003"}}
 
@@ -86,6 +86,26 @@ async def test_inventory_warning(agent):
             content = last.content if hasattr(last, "content") else str(last)
             print(f"    回复: {content[:300]}...")
         print("    ✓ 库存预警正常\n")
+    except Exception as e:
+        print(f"    ⚠ 查询失败: {e}\n")
+
+
+async def test_expiring_lots(agent):
+    """测试临期批次查询（实验室核心场景）"""
+    print("[5] 测试临期批次: '有哪些试剂快过期了'")
+    config = {"configurable": {"thread_id": "test-e2e-004"}}
+
+    try:
+        result = await agent.ainvoke(
+            {"messages": [{"role": "user", "content": "有哪些试剂 30 天内到期？"}]},
+            config=config,
+        )
+        messages = result.get("messages", [])
+        if messages:
+            last = messages[-1]
+            content = last.content if hasattr(last, "content") else str(last)
+            print(f"    回复: {content[:300]}...")
+        print("    ✓ 临期批次查询正常\n")
     except Exception as e:
         print(f"    ⚠ 查询失败: {e}\n")
 
@@ -105,8 +125,9 @@ async def main():
         return
 
     await test_simple_query(agent)
-    await test_supplier_query(agent)
-    await test_inventory_warning(agent)
+    await test_supplier_search(agent)
+    await test_stock_warning(agent)
+    await test_expiring_lots(agent)
 
     print("=" * 60)
     print("  端到端测试完成")
