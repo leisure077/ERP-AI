@@ -247,12 +247,20 @@ def resolve_subagent_tools(configs: list[dict], all_tools: list[BaseTool]) -> li
         if _validate_output_format(config):
             output_contract = build_output_contract_prompt(config)
 
+        # 引用规范与打标中间件必须同时给到子 Agent：
+        # 子 Agent 的工具调用发生在子图内部，结果不进主 Agent 的消息历史，
+        # 若只给主 Agent 挂中间件，分析类任务（最主要的引用来源）将完全没有 citation。
+        # 局部导入：避免 loader 在模块导入期就拉起 memory/middlewares 的重依赖。
+        from ..memory.prompts import CITATION_GUIDE
+        from ..middlewares.citations import CitationMiddleware
+
         # 构建子Agent规格字典
         subagent_spec = {
             "name": config["name"],
             "description": config["description"],
-            "system_prompt": config["system_prompt"] + output_contract,
+            "system_prompt": config["system_prompt"] + output_contract + CITATION_GUIDE,
             "tools": matched_tools,
+            "middleware": [CitationMiddleware()],
         }
         
         # 如果有 interrupt_on 配置，添加到规格中

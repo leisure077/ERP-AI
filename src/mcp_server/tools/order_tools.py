@@ -224,9 +224,10 @@ def register_order_tools(mcp: FastMCP):
             end_date: 创建日期止，yyyy-MM-dd
 
         Returns:
-            {"total": 条数, "records": [{order_no, order_id, created_at, status,
+            {"total": 条数, "records": [{line_no, order_no, order_id, created_at, status,
              supplier_name, project_code, sku, name, brand, quantity,
              unit_price, amount}]}
+            line_no 是明细行号（1 起），用于行级引用（order:PO0046#line:2）
         """
         adapter = get_adapter()
         rows = await adapter.search_order_lines(

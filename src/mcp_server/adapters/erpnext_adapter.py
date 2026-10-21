@@ -692,11 +692,13 @@ class ERPNextAdapter(ErpAdapter):
         result: List[Dict[str, Any]] = []
         for row in rows:
             detail = await self._get("Purchase Order", row["name"])
-            for item in detail.get("items") or []:
+            for line_no, item in enumerate(detail.get("items") or [], start=1):
                 if name and name.strip().lower() not in (item.get("item_name") or "").lower():
                     continue
                 result.append(
                     {
+                        # 与 MockAdapter 对齐：行级引用需要 1 起的行号锚点
+                        "line_no": line_no,
                         "order_no": row.get("name"),
                         "created_at": row.get("transaction_date"),
                         "status": self._map_order_status(row.get("docstatus"), row.get("status")),

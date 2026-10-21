@@ -198,6 +198,55 @@ python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供
 
 需要在应用内触发时，`patrol_and_log()` 是可直接 await 的入口。
 
+## 引用溯源
+
+企业不敢把业务交给 AI，第三个顾虑是"这个数字凭什么信"。26 种图表说服不了任何人，一条能点回源记录的脚注可以。
+
+工具结果在中间件里被注入 `citations` 数组，模型在回答中用 `[cite: <id>]` 引用，渲染成可点脚注：
+
+```json
+{
+  "id": "lot:R0103/B202610010001",
+  "kind": "record",
+  "label": "甲醇 500mL 批号 B202610010001 · 剩余 5 天 · 临期 · 账面 12",
+  "as_of": "2026-10-01",
+  "what_if": false
+}
+```
+
+### 三个关键决策
+
+**① id 用业务主键，而不是整型 id。** 格式 `lot:{sku}/{batch_no}`、`order:{order_no}`。
+`ERPNextAdapter` 的整型 id 由 `hash()` 派生，Python 字符串哈希逐进程加盐——实测同一张订单两次运行得到
+`41089942` 与 `64142302`。拿它做引用，**重启后全部失效且不报错**。
+
+**② 打标集中在策略表，工具零改动。** 25 个工具该不该打、打成什么类型，全部写在
+`src/agent/citation_policy.py`。工具继续返回纯 DTO，不需要 import 任何 citation 模块。
+
+**③ 渲染只用快照，不查库。** `citations[]` 随消息持久化，前端渲染它，不发请求。
+所以批次出库后行被清空、订单被删除，脚注照常显示——它渲染的是当时看到的样子。
+
+### 打标不是有记录就打
+
+| kind | 含义 | 例子 | 点击行为 |
+|---|---|---|---|
+| `record` | 指向一条真实记录 | `lot:R0103/B202610010001` | 打开详情 |
+| `computed` | 聚合值，无单行实体，但知道去哪看来源 | `item:R0103`（缺口清单） | 打开 `open` 指定工具（该 SKU 的批次列表） |
+| `query` | 纯聚合结果 | `query:stock_summary` | 不可点 |
+
+`computed` 必须由策略表给出 `open` / `open_args`。**不让前端自己推断"点了打开什么"**——
+那是把业务知识放到渲染层。
+
+### 已知边界
+
+- 子 Agent 的工具调用发生在子图内部，结果不进主 Agent 消息历史。因此 `subagents/loader.py`
+  为每个子 Agent 挂同一个中间件并追加同一份引用规范，且打标时写入会话级注册表，
+  校验以注册表为准，避免把"子 Agent 引用过的 id"误判为编造。
+- 空结果、错误返回、图表/搜索/记忆类工具一律不打标。
+- `what_if: true`（推演基准日）的 citation 渲染为「推演」标签，且不得与实盘引用混排在同一段结论里。
+
+完整设计与降级策略见 [`docs/CITATION.md`](docs/CITATION.md)，测试：`python -m unittest src.test.test_citations`（24 项）。
+
 ## 三层记忆
 
 | 层 | 内容 | 介质 | 策略 |
@@ -242,13 +291,14 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 | 审查路由 | `evals/review_routing` v2：200 条（50 场景族 × 4 句） | 样本就绪，未跑 |
 | 组件回归 | 沙箱生命周期、记忆分层、混合审查 | 离线测试，全绿 |
 
-离线测试共 **148 项**：
+离线测试共 **172 项**：
 
 ```bash
 python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
 python -m unittest src.test.test_business_rules        # 21  业务规则引擎
 python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器
 python -m unittest src.test.test_patrol                # 17  主动巡检口径一致性
+python -m unittest src.test.test_citations             # 24  引用溯源策略与打标
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
 python -m src.test.test_memory_layer                   # 34  三层记忆
@@ -276,9 +326,10 @@ src/
 │   ├── main_agent.py           # create_main_agent() 组装入口
 │   ├── harness_config.yaml     # 四阶段 + 审查 rubric（声明式）
 │   ├── config.py               # 全局配置 + 写操作审批策略
-│   ├── middlewares/            # 16 个中间件（含业务规则拦截）
+│   ├── middlewares/            # 17 个中间件（业务规则拦截 + 引用打标）
 │   ├── business_rules.py       # ★ 规则判定引擎
 │   ├── business_rules.yaml     # ★ 规则声明
+│   ├── citation_policy.py      # ★ 引用策略表（25 个工具的打标规则）
 │   ├── memory/                 # 三层记忆 + 系统提示词
 │   ├── subagents/configs/      # 子Agent（YAML 声明式）
 │   └── tools/                  # 图表/文档/搜索/HITL/记忆工具
@@ -292,6 +343,7 @@ evals/
 ├── business/                   # 业务验收（45 条）
 └── review_routing/             # 路由评测（v1 + v2）
 frontend/                       # Next.js 16 + React 19
+docs/                           # 设计文档（防腐层、引用溯源）
 ```
 
 ## 项目演进

@@ -498,12 +498,15 @@ class MockAdapter(ErpAdapter):
                 continue
             if end_date and order.created_at > end_date:
                 continue
-            for line in order.lines:
+            for line_no, line in enumerate(order.lines, start=1):
                 if name and name.strip().lower() not in line.name.lower():
                     continue
                 item = self._sku_index.get(line.sku)
                 rows.append(
                     {
+                        # line_no 从 1 起：引用溯源需要行级锚点（order:PO0046#line:2），
+                        # 缺了它无法定位到具体明细行。
+                        "line_no": line_no,
                         "order_no": order.order_no,
                         "order_id": order.id,
                         "created_at": order.created_at,
