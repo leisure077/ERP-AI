@@ -5,28 +5,28 @@ import CapabilityCardComponent from "@/components/common/CapabilityCard";
 
 const CARDS: CapabilityCard[] = [
   {
-    icon: "📊",
-    title: "供应商分析",
-    description: "对供应商进行多维度数据分析，生成可视化图表报告",
-    prompt: "帮我对所有供应商进行综合分析，生成对比图表",
+    icon: "📅",
+    title: "临期与效期",
+    description: "查询 30 天内到期的批次，区分可用与已失效试剂",
+    prompt: "有哪些试剂 30 天内到期？按效期排序列出来",
   },
   {
-    icon: "🛒",
-    title: "采购下单",
-    description: "智能创建采购订单，支持数据补充和审批流程",
-    prompt: "帮我新增一个采购订单",
+    icon: "🧪",
+    title: "批次库存",
+    description: "查看某物料的全部批次、批号、效期与可用量",
+    prompt: "查一下 R0103 的全部批次和可用量",
   },
   {
-    icon: "📦",
-    title: "库存预警",
-    description: "实时监控库存水位，及时发现低库存零部件",
-    prompt: "查看当前库存预警信息",
+    icon: "💰",
+    title: "多品牌比价",
+    description: "同一试剂在不同品牌间的参考价对比与价差",
+    prompt: "比较甲醇三个品牌的参考价，哪个最便宜",
   },
   {
-    icon: "🔍",
-    title: "零部件查询",
-    description: "快速检索零部件信息、价格及供应商关联",
-    prompt: "查询所有零部件的库存和价格信息",
+    icon: "📋",
+    title: "采购单与审批",
+    description: "创建采购单、填写课题经费归属，走人工审批",
+    prompt: "帮我创建一张采购单，采购两瓶甲醇",
   },
 ];
 
@@ -40,10 +40,10 @@ export default function WelcomeScreen({ onPromptClick }: Props) {
       <div className="max-w-2xl w-full text-center">
         {/* 标题 */}
         <h1 className="text-2xl font-bold text-gray-900 mb-2">
-          基于 Harness Engineering 的智能助手
+          实验室耗材采购智能助手
         </h1>
         <p className="text-sm text-gray-500 mb-8">
-          DeepAgent 智能采购助手 — 集成供应商分析、订单管理、库存监控于一体
+          基于 Harness Engineering 架构 — 覆盖供应商资质、批次效期、品牌比价与采购审批
         </p>
 
         {/* 功能卡片 2x2 */}

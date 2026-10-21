@@ -18,7 +18,7 @@ export default function ApprovalCard({ data, onApprove, onReject }: Props) {
         <div className="flex items-center gap-2 mb-3">
           <ShieldCheck size={16} className="text-blue-600" />
           <span className="text-sm font-medium text-blue-800">
-            订单审批确认
+            操作审批确认
           </span>
         </div>
 
@@ -29,7 +29,7 @@ export default function ApprovalCard({ data, onApprove, onReject }: Props) {
           )}
         </p>
 
-        {/* 订单详情 */}
+        {/* 操作参数详情 */}
         {Object.keys(orderData).length > 0 && (
           <div className="mb-4 p-3 bg-white/70 rounded-lg border border-blue-100">
             <table className="w-full text-xs">

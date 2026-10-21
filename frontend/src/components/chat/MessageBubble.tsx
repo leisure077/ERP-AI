@@ -64,7 +64,7 @@ export default function MessageBubble({
         {!isUser && message.source && message.source !== "main" && (
           <div className="mt-2 pt-1.5 border-t border-gray-100">
             <span className="text-[10px] text-gray-400">
-              来自: {message.source === "analyst" ? "采购分析专家" : "采购订单专家"}
+              来自: {message.source === "analyst" ? "耗材分析专家" : "采购单专家"}
             </span>
           </div>
         )}

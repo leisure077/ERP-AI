@@ -69,9 +69,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="DeepAgent 智能采购助手",
-    description="基于 Harness Engineering 架构的摩托车零部件采购智能助手 API",
-    version="1.0.0",
+    title="实验室耗材采购助手",
+    description="基于 Harness Engineering 架构的实验室耗材采购智能助手 API",
+    version="2.0.0",
     lifespan=lifespan,
 )
 

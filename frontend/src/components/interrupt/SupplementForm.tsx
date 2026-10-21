@@ -24,7 +24,7 @@ export default function SupplementForm({ data, onSubmit }: Props) {
         <div className="flex items-center gap-2 mb-3">
           <AlertCircle size={16} className="text-amber-600" />
           <span className="text-sm font-medium text-amber-800">
-            需要补充订单信息
+            需要补充采购单信息
           </span>
         </div>
 
@@ -63,7 +63,7 @@ export default function SupplementForm({ data, onSubmit }: Props) {
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
-            placeholder="输入补充信息，如：零部件ID为P001，数量100，单价25.5"
+            placeholder="输入补充信息，如：物料编码 R0103，数量 2，单价 50.4"
             className="flex-1 px-3 py-2 text-sm border border-amber-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400/30 bg-white"
           />
           <button

@@ -47,23 +47,25 @@ generate_chart(
 
 ## 常用场景映射
 
-| 采购分析场景 | 推荐图表 | 参数示例 |
+| 耗材采购分析场景 | 推荐图表 | 参数示例 |
 |------------|---------|---------|
-| 供应商价格对比 | bar_grouped | x_field="supplier", y_field="price", series_field="part" |
+| 品牌比价（同条目多品牌） | bar_horizontal | x_field="brand", y_field="ref_price" |
 | 月度采购趋势 | line | x_field="month", y_field="amount" |
-| 库存预警 | bar_horizontal | x_field="part_name", y_field="stock" |
-| 供应商信用分布 | pie | x_field="rating", y_field="count" |
-| 零部件类别占比 | donut | x_field="category", y_field="count" |
+| 库存缺口 | bar_horizontal | x_field="name", y_field="gap" |
+| 供应商信用分布 | pie | x_field="credit_rating", y_field="count" |
+| 物料类别占比 | donut | x_field="category", y_field="count" |
+| 仓库库存分布 | pie | x_field="warehouse", y_field="on_hand" |
+| 批次效期分布 | histogram | x_field="days_to_expiry" |
 | 供应商综合评估 | radar | x_field="dimension", y_field="score", series_field="supplier" |
-| 采购金额组成 | treemap | x_field="category", y_field="amount" |
+| 采购金额按经费来源 | treemap | x_field="funding_source", y_field="amount" |
 
 ## 数据格式示例
 
 ```json
 [
-  {"supplier": "华胜机械", "price": 25.5, "part": "火花塞"},
-  {"supplier": "恒达配件", "price": 28.0, "part": "火花塞"},
-  {"supplier": "华胜机械", "price": 150.0, "part": "刹车片"}
+  {"brand": "百灵威", "ref_price": 50.4, "name": "甲醇 500mL"},
+  {"brand": "Bio-Rad", "ref_price": 87.8, "name": "甲醇 500mL"},
+  {"brand": "Alfa Aesar", "ref_price": 88.24, "name": "甲醇 500mL"}
 ]
 ```
 
