@@ -113,7 +113,7 @@ class Supplier:
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "id": self.id,
+            "supplier_id": self.id,
             "code": self.code,
             "name": self.name,
             "contact": self.contact,
@@ -153,7 +153,7 @@ class Consumable:
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "id": self.id,
+            "item_id": self.id,
             "sku": self.sku,
             "name": self.name,
             "category": self.category,
@@ -202,7 +202,7 @@ class StockLot:
 
         state = lot_state(self, as_of=as_of)
         return {
-            "id": self.id,
+            "lot_id": self.id,
             "sku": self.sku,
             "name": self.name,
             "warehouse": self.warehouse,
@@ -263,7 +263,7 @@ class PurchaseOrder:
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "id": self.id,
+            "order_id": self.id,
             "order_no": self.order_no,
             "supplier_id": self.supplier_id,
             "supplier_name": self.supplier_name,
@@ -319,6 +319,8 @@ class Page:
         return (self.total + self.size - 1) // self.size
 
     def to_dict(self, as_of: Optional[str] = None) -> Dict[str, Any]:
+        from .efficacy import resolve_as_of
+
         items: List[Any] = []
         for record in self.records:
             if isinstance(record, StockLot):
@@ -333,4 +335,7 @@ class Page:
             "current": self.current,
             "size": self.size,
             "pages": self.pages,
+            # 分页结果必须带上数据基准日：模型看到"临期 N 个"要知道相对哪天算的，
+            # 否则会拿系统当天重算，与数据集口径冲突。
+            "as_of": resolve_as_of(as_of).isoformat(),
         }

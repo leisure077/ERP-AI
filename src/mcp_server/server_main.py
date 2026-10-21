@@ -11,21 +11,28 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from fastmcp import FastMCP
 from src.mcp_server.server_config import MCP_HOST, MCP_PORT
 from src.mcp_server.tools.suppliers_tools import register_supplier_tools
-from src.mcp_server.tools.parts_tools import register_parts_tools
+from src.mcp_server.tools.items_tools import register_item_tools
 from src.mcp_server.tools.order_tools import register_order_tools
-from src.mcp_server.tools.inventory_tools import register_inventory_tools
+from src.mcp_server.tools.stock_tools import register_stock_tools
 
 # 创建 MCP Server 实例
 mcp = FastMCP(
-    name="ERP-Procurement-MCP",
-    instructions="摩托车零部件采购管理系统 MCP 网关，提供供应商、零部件、订单、库存查询和管理能力。",
+    name="Lab-Consumable-MCP",
+    instructions=(
+        "实验室耗材采购管理 MCP 网关。四类能力："
+        "supplier_*（供应商与危化品经营资质）、"
+        "item_*（试剂/耗材主数据、批次与比价）、"
+        "stock_*（批次库存、效期、出入库）、"
+        "order_*（采购单与经费归属）。"
+        "金额单位为人民币元，日期格式 yyyy-MM-dd，状态字段使用语义字符串而非数字。"
+    ),
 )
 
 # 注册所有工具
 register_supplier_tools(mcp)
-register_parts_tools(mcp)
+register_item_tools(mcp)
 register_order_tools(mcp)
-register_inventory_tools(mcp)
+register_stock_tools(mcp)
 
 
 if __name__ == "__main__":

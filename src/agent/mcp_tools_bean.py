@@ -1,43 +1,58 @@
 """
-MCP 工具分类 Bean
-将 MCP 工具按用途分组：analyst_tools / order_tools。
+MCP 工具分组 Bean。
+
+将 MCP 工具按用途分给两个子Agent：analyst_tools（只读分析）与 order_tools（采购单写入）。
+
+匹配规则见 subagents/loader.py：精确名 > 分组前缀 > 子串兜底。这里的模式
+全部写成精确工具名，避免 order_ / item_ 这类前缀把不该给的工具也匹配进去
+（子串兜底存在权限误匹配风险，见 README 的已知限制）。
+
+权限原则：库存出入库（stock_receive / stock_issue）不分配给任何子Agent，
+只由主 Agent 直接调用，避免子Agent 在委派链路中静默改动库存台账。
 """
 from typing import List
+
 from langchain_core.tools import BaseTool
 
-
-# 分析子Agent使用的工具名关键字
+# 分析子Agent：全部只读
 ANALYST_TOOL_PATTERNS = [
-    "supplier_query",
+    # 供应商
+    "supplier_search",
     "supplier_page",
     "supplier_get",
-    "part_search",
-    "part_page",
-    "part_query",
-    "part_by_supplier",
-    "inventory_warning",
-    "inventory_page",
-    "inventory_check",
-    "inventory_get",
-    "order_search_details",
+    # 物料主数据
+    "item_search",
+    "item_page",
+    "item_get",
+    "item_by_supplier",
+    "item_price_compare",
+    # 批次库存（只读）
+    "stock_warning",
+    "stock_page",
+    "stock_summary",
+    "stock_lots",
+    "stock_expiring",
+    # 采购单（只读）
+    "order_search_lines",
     "order_statistics",
     "order_page",
     "order_get",
+    # 通用
     "generate_chart",
     "web_search",
 ]
 
-# 订单子Agent使用的工具名关键字
+# 采购单子Agent：采购单写入 + 必要的主数据查询
 ORDER_TOOL_PATTERNS = [
     "order_create",
     "order_update",
+    "order_set_status",
     "order_get",
     "order_page",
-    "order_update_status",
     "request_order_info",
-    "part_query",
-    "part_search",
-    "supplier_query",
+    "item_get",
+    "item_search",
+    "supplier_search",
     "supplier_get",
 ]
 

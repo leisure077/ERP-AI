@@ -29,6 +29,7 @@ ERPNext 的 docstatus 只有三个值：0 草稿 / 1 已提交 / 2 已取消。�
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -415,6 +416,31 @@ class ERPNextAdapter(ErpAdapter):
             limit_page_length=limit,
         )
         return [self._to_consumable(row) for row in rows]
+
+    async def create_consumable(self, payload: Dict[str, Any]) -> Consumable:
+        # ERPNext 以 item_code 作主键，缺省时按 "SKU-<时间戳>" 生成，避免与现有编码冲突。
+        sku = payload.get("sku") or f"SKU-{int(time.time())}"
+        doc = {
+            "item_code": sku,
+            "item_name": payload["name"],
+            "item_group": payload.get("category") or "实验室耗材",
+            "stock_uom": payload.get("unit") or "件",
+            "is_stock_item": 1,
+            "standard_rate": float(payload.get("ref_price") or 0.0),
+            "safety_stock": int(payload.get("safety_stock") or 0),
+            "brand": payload.get("brand"),
+            "description": payload.get("spec"),
+            # 以下为自定义字段，需先在 Item 上创建同名字段
+            "custom_catalog_no": payload.get("catalog_no"),
+            "custom_cas_no": payload.get("cas_no"),
+            "custom_purity": payload.get("purity"),
+            "custom_grade": payload.get("grade"),
+            "custom_storage_condition": payload.get("storage") or Storage.AMBIENT,
+            "custom_hazard_class": payload.get("hazard_class"),
+        }
+        doc = {k: v for k, v in doc.items() if v is not None}
+        created = await self._create("Item", doc)
+        return self._to_consumable(created)
 
     async def page_stock(
         self,

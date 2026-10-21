@@ -112,6 +112,16 @@ class ErpAdapter(ABC):
     ) -> List[Consumable]:
         """列出某供应商供应的全部耗材。"""
 
+    @abstractmethod
+    async def create_consumable(self, payload: Dict[str, Any]) -> Consumable:
+        """新建耗材主数据。
+
+        payload 使用领域字段（sku / name / category / brand / catalog_no /
+        spec / unit / ref_price / safety_stock / supplier_id 及可选
+        cas_no / purity / grade / storage / hazard_class），
+        sku 缺省时由实现方生成。
+        """
+
     # ------------------------------------------------------------------
     # 批次库存
     # ------------------------------------------------------------------

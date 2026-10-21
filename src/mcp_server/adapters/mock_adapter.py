@@ -200,6 +200,37 @@ class MockAdapter(ErpAdapter):
         hits = [c for c in self.consumables if c.supplier_id == supplier_id]
         return hits[:limit]
 
+    async def create_consumable(self, payload: Dict[str, Any]) -> Consumable:
+        new_id = max(c.id for c in self.consumables) + 1
+        sku = payload.get("sku") or f"NEW{new_id:04d}"
+        if sku in self._sku_index:
+            raise ValueError(f"物料编码已存在: {sku}")
+
+        supplier = self._supplier_index.get(payload.get("supplier_id") or 0)
+        item = Consumable(
+            id=new_id,
+            sku=sku,
+            name=payload["name"],
+            category=payload.get("category") or "试剂",
+            brand=payload.get("brand") or (supplier.authorized_brands[0] if supplier and supplier.authorized_brands else "未标注"),
+            catalog_no=payload.get("catalog_no") or sku,
+            spec=payload.get("spec") or "",
+            unit=payload.get("unit") or "件",
+            ref_price=float(payload.get("ref_price") or 0.0),
+            safety_stock=int(payload.get("safety_stock") or 0),
+            supplier_id=payload.get("supplier_id") or 0,
+            supplier_name=supplier.name if supplier else "",
+            cas_no=payload.get("cas_no"),
+            purity=payload.get("purity"),
+            grade=payload.get("grade"),
+            storage=payload.get("storage") or Storage.AMBIENT,
+            hazard_class=payload.get("hazard_class"),
+        )
+        self.consumables.append(item)
+        self._sku_index[item.sku] = item
+        self._id_index[item.id] = item
+        return item
+
     # ------------------------------------------------------------------
     # 批次库存
     # ------------------------------------------------------------------
@@ -225,7 +256,14 @@ class MockAdapter(ErpAdapter):
         return self._paginate(items, current, size)
 
     async def get_stock(self, sku: str, as_of: Optional[str] = None) -> List[StockLot]:
-        return [lot for lot in self.lots if lot.sku == sku]
+        """返回某 SKU 的全部批次，按效期升序。
+
+        排序不是装饰：`stock_lots` 与 `stock_issue` 必须共用同一套排序与可用性
+        判定（都来自 efficacy.py），"扣减前 N 个批次"才是一句可验证的话。
+        """
+        lots = [lot for lot in self.lots if lot.sku == sku]
+        lots.sort(key=lambda lot: lot.lot_expiry)
+        return lots
 
     async def list_warning_stock(self, as_of: Optional[str] = None) -> List[Dict[str, Any]]:
         base = self._resolve_as_of(as_of)

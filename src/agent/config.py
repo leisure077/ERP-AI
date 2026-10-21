@@ -81,7 +81,68 @@ MAX_TOOL_CALLS = get_env_int("MAX_TOOL_CALLS", 30)
 SUMMARIZATION_THRESHOLD = 0.85  # 85% 上下文窗口时触发摘要
 
 # ============ 中断配置 ============
-INTERRUPT_ON_TOOLS = {
-    "order_create": {"allowed_decisions": ["approve", "reject"]},
-    "order_update": {"allowed_decisions": ["approve", "reject"]},
+# 写操作审批策略，分两档：
+#
+#   required —— 默认必须人工确认。判断依据是"操作是否改动账务或产生承诺"：
+#               库存台账变动（入库/出库，出库不可逆）、采购单金额、采购单生命周期。
+#   optional —— 默认放行，可设置 INTERRUPT_OPTIONAL_WRITE_TOOLS=true 全局开启。
+#               都是纯主数据维护，误操作的后果可用配套工具撤销（如 supplier_set_status）。
+#
+# 已知限制：deepagents 的 interrupt_on 是工具级粒度。若要实现"仅取消操作需审批"
+# 这类按参数分级的策略，需要给 InterruptOnConfig 传 when 谓词，或下沉到规则引擎
+# 中间件；本轮统一按工具级全量拦截。
+
+INTERRUPT_REQUIRED_TOOLS: dict[str, dict] = {
+    "stock_receive": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "入库审批：请核对物料编码、数量、批号与效期",
+    },
+    "stock_issue": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "出库审批：库存扣减不可逆，请确认领用物料与数量",
+    },
+    "order_create": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "采购单创建审批：请确认供应商、明细、金额与课题归属",
+    },
+    "order_update": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "采购单修改审批：请确认变更内容",
+    },
+    "order_set_status": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "采购单状态变更审批：状态跃迁影响单据生命周期",
+    },
+}
+
+INTERRUPT_OPTIONAL_TOOLS: dict[str, dict] = {
+    "supplier_create": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "新建供应商：请确认名称、信用评级与危化品经营资质",
+    },
+    "supplier_set_status": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "供应商启停：停用后不可下单，可再次启用以撤销",
+    },
+    "item_create": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": "新建试剂/耗材主数据：请确认名称、规格与参考单价",
+    },
+}
+
+
+def _env_bool(key: str, default: bool = False) -> bool:
+    """读取布尔型环境变量，接受 1/true/yes/on。"""
+    return os.getenv(key, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+
+
+# optional 档默认关闭；置 true 后这三类主数据写操作也会弹审批
+INTERRUPT_OPTIONAL_ENABLED = _env_bool("INTERRUPT_OPTIONAL_WRITE_TOOLS", False)
+
+INTERRUPT_ON_TOOLS: dict[str, dict | bool] = {
+    **INTERRUPT_REQUIRED_TOOLS,
+    **{
+        name: (config if INTERRUPT_OPTIONAL_ENABLED else False)
+        for name, config in INTERRUPT_OPTIONAL_TOOLS.items()
+    },
 }
