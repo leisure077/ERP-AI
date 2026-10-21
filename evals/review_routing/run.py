@@ -170,7 +170,12 @@ def write_report(output, rows, manifest):
 
 async def run(args):
     config = load_harness_config()
-    data_bytes = (HERE/"dataset_v1.jsonl").read_bytes()
+    # 默认仍读 v1，保证既有复现命令与已发布结果不变；v2 为实验室耗材领域。
+    data_bytes = (HERE/f"dataset_{args.dataset}.jsonl").read_bytes()
+    # 哈希前把 CRLF 归一化为 LF：同一份冻结数据在 Windows 检出后字节不同，
+    # 若直接对原始字节取哈希，manifest 里的 dataset_sha256 会随平台变化，
+    # 失去"同一数据集"的判定能力。可复现性优先于保留原始字节。
+    data_sha = hashlib.sha256(data_bytes.replace(b"\r\n", b"\n")).hexdigest()
     samples = [json.loads(line) for line in data_bytes.decode().splitlines()]
     if args.split != "all":
         samples = [s for s in samples if s["split"] == args.split]
@@ -187,7 +192,9 @@ async def run(args):
             raise SystemExit(f"Missing key for {p}; no calls made")
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    manifest = {"dataset_sha256": hashlib.sha256(data_bytes).hexdigest(),
+    manifest = {"dataset": args.dataset,
+                "dataset_sha256": data_sha,
+                "dataset_sha256_note": "CRLF normalized to LF before hashing",
                 "sample_ids": [s["id"] for s in samples], "providers": providers,
                 "baseline": "baseline/pre-jev-20260925", "git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                 "config": config["review"], "requested_models": {"deepseek": LLM_MODEL, "jev": get_env("TYPESAFE_MODEL", "jev-latest")},
@@ -248,6 +255,8 @@ async def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--providers", default="deepseek,jev")
+    parser.add_argument("--dataset", choices=("v1", "v2"), default="v1",
+                        help="v1=改造前摩托车领域（冻结，勿覆盖）；v2=实验室耗材领域")
     parser.add_argument("--split", choices=("all", "dev", "test"), default="all")
     parser.add_argument("--output", required=True)
     parser.add_argument("--smoke", action="store_true")

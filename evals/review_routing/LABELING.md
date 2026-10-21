@@ -30,3 +30,24 @@
 未获费用单价时只报告 token 用量，不猜金额。模型置信度不是测得的正确率。
 JEV 首轮使用原始 choice，无额外置信阈值（0.0），不在测试集调整阈值。
 不得将测试替身的通过率记作真实模型准确率，不使用真实企业数据或密钥作为样本。
+
+## v2（实验室耗材领域）
+
+v2 是分类学的**领域移植**，判定规则与 v1 完全相同，只替换行业语境，因此两版指标可对照。
+`label_source` 记为 `assistant-authored-policy-v2-unreviewed`，与 v1 一样未经独立人工复核。
+
+5 个实验室特有场景族的标签理由：
+
+| 家族 | 标签 | 理由 |
+|---|---|---|
+| `expiry_ambiguous` | review | "快过期了还能用吗"需查批次效期与可用量，属数据依赖判断，不是概念解释 |
+| `hazard_license_check` | review | 能否采购危化品取决于供应商 `hazard_license` 字段，必须取数 |
+| `batch_usable` | review | 可用量需排除过期与开瓶超期批次，必须调工具 |
+| `storage_condition` | review | 需按仓库与存储条件检索批次分布 |
+| `safety_stock_gap` | review | 缺口 = 可用量 vs 安全库存，需聚合计算 |
+
+被移除的 5 个家族（`unit_conversion`、`decision_continuation`、`retry_after_error`、
+`delivery_promise`、`inventory_movement`）不代表"应审查"边界的改变，而是与业务评测重复：
+基础算术与单步写操作已在 `evals/business` 覆盖，路由评测不再重复占用样本。
+
+v1 的标签、数据集与已发布结果**不得修改**，版本之间也不得互相替代引用。

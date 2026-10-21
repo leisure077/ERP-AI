@@ -46,11 +46,47 @@ cd /home/administrator/projects/ERP-AGENT-open-source
 .venv/bin/python -m evals.review_routing.run --output evals/review_routing/results/my-paired
 ```
 
+`--dataset` 选择数据版本，默认 `v1`（保持既有复现命令不变）：
+
+```bash
+# 实验室耗材领域（v2），务必使用新的输出目录
+python -m evals.review_routing.run --dataset v2 --output evals/review_routing/results/paired-v2
+```
+
 每个样本两种模型交错运行，默认总并发 2；不要与高负载任务同时跑延迟测试。
 相同参数和输出目录可续跑，已有结果不再次请求；更改配置/模型/样本请使用新目录。
 401/402/403 停止后续任务，最多可能有其他已在途任务；429/529 无重试，计入失败。
 进程强行终止后若末行不完整，应保留原日志、检查末行后再恢复，不能偷偷删除失败记录。
 数据生成器只用于首次生成，拒绝覆盖已冻结 JSONL。标签版本、方法与局限见 [LABELING.md](LABELING.md)。
+
+## 数据集版本
+
+| 版本 | 文件 | 领域 | 状态 |
+|---|---|---|---|
+| v1 | `dataset_v1.jsonl` | 摩托车零部件采购 | **冻结**，已发布结果见 `results/paired-v1` |
+| v2 | `dataset_v2.jsonl` | 实验室耗材采购 | 本轮新增，尚无正式跑分 |
+
+v2 是同一套分类学（50 个场景族 × 4 句改写 = 200 条，dev 80 / test 120）的领域移植，
+因此两版指标可对照。替换的 5 个家族是本领域特有的模糊请求：
+`expiry_ambiguous`（临期试剂还能不能用）、`hazard_license_check`（这家能否供危化品）、
+`batch_usable`（扣掉过期批次还剩多少）、`storage_condition`（深冷冰箱里有什么）、
+`safety_stock_gap`（够不够用）。
+
+相应地移除了 5 个通用家族：`unit_conversion`、`decision_continuation`、
+`retry_after_error`、`delivery_promise`、`inventory_movement`。基础算术与单步操作
+由业务评测（`evals/business`）覆盖，路由评测不再重复。
+
+**v1 不得改动**。`src/test/test_review_routing_dataset.py` 会读 `results/paired-v1/manifest.json`
+里记录的哈希，与 `dataset_v1.jsonl` 比对，任何手改都会让测试失败。
+新增样本请走 v3，不要原地改 v2。
+
+生成 v2：`python -m evals.review_routing.dataset_v2`（文件已存在会拒绝覆盖）。
+
+> 已知缺陷（本轮修复）：`manifest.dataset_sha256` 原先对原始字节取哈希，
+> 同一份冻结数据在 Windows 检出为 CRLF 后哈希会变，丧失"是否同一数据集"的判定能力。
+> 现改为 CRLF→LF 归一化后再哈希，并在 manifest 中标注 `dataset_sha256_note`。
+> v1 已发布 manifest 中的哈希是 LF 口径，与归一化结果一致，可直接比对。
+
 
 ## 输出与结论边界
 
