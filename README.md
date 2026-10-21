@@ -154,6 +154,50 @@ Adapter 只做三件事：**字段翻译**（`item_code` → `sku`）、**查询
 
 测试：`python -m unittest src.test.test_business_rules`（21 项，覆盖三条规则的边界、fail-open 行为、block 优先于 warn、同步/异步两条钩子）。
 
+## 主动巡检
+
+对话式 Agent 是被动的：用户不问，系统就不说话。但试剂会在无人过问时悄悄过期，缺口往往等到要用才发现。
+
+`python -m src.jobs.patrol` 把四类异常一次性算出来，输出结构化 JSON 或可读文本：
+
+```bash
+python -m src.jobs.patrol --text                 # 可读摘要
+python -m src.jobs.patrol --out report.json      # 落盘 JSON
+python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供 cron 告警
+```
+
+```
+实验室耗材巡检 · 基准日 2026-10-01
+临期 51 · 失效 88 · 缺口 18 · 在途超期 12
+
+【临期批次】
+  R2103 Taq DNA 聚合酶 批号B202610010189 剩余2天（2026-10-03）
+  ...
+```
+
+### 口径来源：不写第二套判定
+
+| 巡检项 | 复用来源 |
+|---|---|
+| 临期批次 | `adapter.list_expiring_stock(days=30)` —— 与 `stock_expiring` 工具同一个适配层方法，内部用 `efficacy.days_to_expiry` |
+| 安全库存缺口 | `adapter.list_warning_stock()` —— 与 `stock_warning` 工具同源（可用量 vs `safety_stock`） |
+| 已失效批次 | 只读 `efficacy.lot_state` 的 `state` 字段，不重算日期 |
+| 在途超期单 | `expected_date < as_of` 且 `status ∈ {pending, approved}` —— 现有工具没有这个维度，是本模块唯一的筛选逻辑 |
+
+**为什么这条约束重要**：如果巡检自己按到期日重算一遍，就会出现"巡检说 12 个临期、工具说 15 个"的互相矛盾。口径一旦分叉，用户不知道该信哪个，整套数据就失去可信度。
+
+`test_patrol.py` 里有一条强断言：同一 `as_of` 下巡检的临期计数**必须等于** `stock_expiring` 工具返回的条数，且断言结果非空（避免 `0 == 0` 的假通过）。缺口计数同理对齐 `stock_warning`。另有测试保证巡检只读——跑完之后库存与订单一字不变。
+
+### 调度
+
+不在进程内起定时器：单实例场景才成立，多副本会重复推送，进程重启就丢状态。用外部调度更稳：
+
+```cron
+0 8 * * * cd /path/to/project && PYTHONIOENCODING=utf-8 python -m src.jobs.patrol --fail-on-findings --out /var/log/patrol-$(date +\%F).json
+```
+
+需要在应用内触发时，`patrol_and_log()` 是可直接 await 的入口。
+
 ## 三层记忆
 
 | 层 | 内容 | 介质 | 策略 |
@@ -198,12 +242,13 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 | 审查路由 | `evals/review_routing` v2：200 条（50 场景族 × 4 句） | 样本就绪，未跑 |
 | 组件回归 | 沙箱生命周期、记忆分层、混合审查 | 离线测试，全绿 |
 
-离线测试共 **131 项**：
+离线测试共 **148 项**：
 
 ```bash
 python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
 python -m unittest src.test.test_business_rules        # 21  业务规则引擎
 python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器
+python -m unittest src.test.test_patrol                # 17  主动巡检口径一致性
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
 python -m src.test.test_memory_layer                   # 34  三层记忆
@@ -241,6 +286,7 @@ src/
 │   ├── adapters/               # ★ 防腐层：DTO / Adapter / Mock / ERPNext
 │   └── tools/                  # 25 个 MCP 工具（4 组）
 ├── api_view/                   # FastAPI + MongoDB 持久化
+├── jobs/                       # 离线任务（主动巡检）
 └── skills/procurement/         # 可渐进披露的技能文档
 evals/
 ├── business/                   # 业务验收（45 条）
