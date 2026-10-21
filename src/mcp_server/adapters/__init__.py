@@ -18,12 +18,13 @@ from .dto import (
     SupplierStatus,
 )
 from .efficacy import DEFAULT_AS_OF, EXPIRING_WINDOW_DAYS, lot_state
-from .factory import get_adapter, reset_adapter
+from .factory import get_adapter, reset_adapter, set_adapter
 
 __all__ = [
     "ErpAdapter",
     "get_adapter",
     "reset_adapter",
+    "set_adapter",
     "Consumable",
     "Supplier",
     "StockLot",

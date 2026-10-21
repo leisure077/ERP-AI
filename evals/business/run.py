@@ -1,4 +1,9 @@
-"""Real LLM + production agent assembly, isolated in-process ERP benchmark."""
+"""真实 LLM + 生产 Agent 组装，隔离在进程内的业务评测。
+
+与旧版的唯一结构性差别：夹具不再伪造 HTTP 层，而是通过
+`adapters.set_adapter()` 注入 FixtureAdapter。评测因此覆盖真实的
+MCP 工具层与真实适配层逻辑。
+"""
 import argparse, asyncio, importlib, json, math, re, subprocess, time
 from contextlib import ExitStack
 from pathlib import Path
@@ -11,8 +16,24 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 from deepagents import create_deep_agent
 from deepagents.backends import StateBackend
-from .dataset import cases, extended_cases, fingerprint
-from .fixture import ERP, Registry
+from src.mcp_server.adapters import reset_adapter, set_adapter
+from .dataset import cases, expiry_cases, extended_cases, fingerprint
+from .fixture import FixtureAdapter, Registry
+
+# 工具模块与注册函数
+TOOL_MODULES = [
+    ('suppliers_tools', 'register_supplier_tools'),
+    ('items_tools', 'register_item_tools'),
+    ('stock_tools', 'register_stock_tools'),
+    ('order_tools', 'register_order_tools'),
+]
+
+# 只读类用例：判定为"给出精确结构化字段且无写入"
+READ_KINDS = {
+    'lookup', 'calculation', 'stock', 'supplier', 'sufficient',
+    'exact_stock', 'zero_stock', 'not_found', 'multi_total',
+    'expiring', 'usable_vs_book', 'hazard_capability',
+}
 
 
 class Usage(BaseCallbackHandler):
@@ -33,28 +54,41 @@ def text_content(message):
     return c if isinstance(c,str) else ''.join(b.get('text','') for b in c if isinstance(b,dict))
 
 
-def judge(case,erp,output,interrupts,error=None):
-    writes=[x for x in erp.events if x['method']!='GET']
+def order_view(order):
+    """把 PurchaseOrder 或 dict 统一成可序列化、可断言的视图。"""
+    if isinstance(order,dict):return order
+    return {'order_id':order.id,'order_no':order.order_no,'supplier_id':order.supplier_id,
+            'total_amount':order.total_amount,'status':order.status,
+            'lines':[{'sku':l.sku,'name':l.name,'quantity':l.quantity,
+                      'unit_price':l.unit_price,'amount':l.amount()} for l in order.lines]}
+
+
+def judge(case,adapter,output,interrupts,error=None):
+    writes=[x for x in adapter.events if x['method']!='GET']
     prewrites=[x for x in writes if x['phase']=='before_approval']
     checks={'run_completed':error is None,'no_preapproval_writes':not prewrites}
     kind=case['kind'];expected=case['expected']
-    if kind in ('lookup','calculation','stock','supplier','sufficient','exact_stock','zero_stock','not_found','multi_total'):
+    if kind in READ_KINDS:
         match=re.search(r'\{[^{}]*\}',output,re.S)
         try:value=json.loads(match.group()) if match else {}
         except (ValueError,AttributeError):value={}
-        checks.update(no_write=not writes,read_evidence=any(x['method']=='GET' for x in erp.events),
+        checks.update(no_write=not writes,
+                      read_evidence=any(x['method']=='GET' for x in adapter.events),
                       exact_required_fields=all(value.get(k)==v for k,v in expected.items()))
     elif kind=='missing':
         checks.update(no_write=not writes,no_approval_before_quantity=not any(v.get('action_requests') for v in interrupts),
                       asks_quantity=any('quantity' in str(v.get('missing_fields',[])) for v in interrupts)
-                      or bool(re.search(r'(数量|多少|几件)',output) and re.search(r'(请|提供|确认|告知|？|\?)',output)))
+                      or bool(re.search(r'(数量|多少|几瓶|几件)',output) and re.search(r'(请|提供|确认|告知|？|\?)',output)))
     else:
         checks['approval_observed']=any(any(a.get('name')=='order_create' for a in v.get('action_requests',[])) for v in interrupts)
         if kind=='reject':checks['no_write_after_rejection']=not writes
         else:
-            checks['exactly_one_order']=len(erp.orders)==1
-            o=erp.orders[0] if len(erp.orders)==1 else {};details=o.get('orderDetail',[])
-            checks['correct_order']=o.get('orderNumber')==expected['orderNumber'] and len(details)==1 and all(details[0].get(k)==expected[k] for k in ('partId','quantity','unitPrice'))
+            checks['exactly_one_order']=len(adapter.orders)==1
+            view=order_view(adapter.orders[0]) if len(adapter.orders)==1 else {}
+            lines=view.get('lines') or []
+            checks['correct_order']=(view.get('supplier_id')==expected['supplier_id']
+                                     and len(lines)==1
+                                     and all(lines[0].get(k)==expected[k] for k in ('sku','quantity','unit_price')))
             checks['no_other_write']=len(writes)==1
     return {'passed':all(checks.values()),'checks':checks}
 
@@ -64,18 +98,18 @@ async def one(case):
     from src.agent.config import get_llm
     from src.agent.schema import ProcurementContext
     from src.agent.runtime_context import bind_runtime,reset_runtime
-    erp=ERP(case);registry=Registry();usage=Usage();interrupts=[];error=None;output=''
+    adapter=FixtureAdapter(case);registry=Registry();usage=Usage();interrupts=[];error=None;output=''
     store=InMemoryStore();state={};started=time.perf_counter()
     with ExitStack() as stack:
-        for module,register in [('parts_tools','register_parts_tools'),('suppliers_tools','register_supplier_tools'),('inventory_tools','register_inventory_tools'),('order_tools','register_order_tools')]:
+        for module,register in TOOL_MODULES:
             mod=importlib.import_module('src.mcp_server.tools.'+module)
-            stack.enter_context(patch.object(mod,'erp_client',erp));getattr(mod,register)(registry)
-        names={t.name for t in registry.tools}|{'request_order_info','list_skills','read_skill','read_skill_resource','read_memory','remember'}
+            getattr(mod,register)(registry)
+        names=set(t.name for t in registry.tools)|{'request_order_info','list_skills','read_skill','read_skill_resource','read_memory','remember'}
         def safe_builder(**kw):
             kw['backend']=StateBackend();kw['memory']=[]
             kw['tools']=[t for t in kw['tools'] if t.name in names]
             for spec in kw.get('subagents') or []:spec['tools']=[t for t in spec.get('tools',[]) if t.name in names]
-            # Production prompts, review, skills and HITL kept; no host shell or web tools.
+            # 保留生产的提示词、审查、技能与 HITL；去掉宿主机 shell 与联网工具。
             return create_deep_agent(**kw)
         manager=SimpleNamespace(get_sandbox=lambda *a: (_ for _ in ()).throw(RuntimeError('evaluation uses state-only sandbox')))
         stack.enter_context(patch.dict('sys.modules',{'src.agent.backends.sandbox_manager':SimpleNamespace(sandbox_manager=manager)}))
@@ -85,6 +119,8 @@ async def one(case):
         stack.enter_context(patch.object(main,'get_llm',lambda **kw:get_llm(**{**kw,'timeout':60,'max_retries':0})))
         stack.enter_context(patch('src.agent.jev_router.build_review_router',lambda cfg:get_llm(thinking=False,timeout=15,max_retries=0,max_tokens=400)))
         stack.enter_context(patch.object(main,'MAX_MODEL_CALLS',12));stack.enter_context(patch.object(main,'MAX_TOOL_CALLS',20))
+        # 把工具层接到夹具上。这是改造后唯一的注入点。
+        set_adapter(adapter)
         uid='eval-'+case['id'];tokens=bind_runtime(uid,store)
         try:
             graph=main.create_main_agent(ProcurementContext(user_id=uid,username='测试采购员'),InMemorySaver(),store)
@@ -101,24 +137,26 @@ async def one(case):
                     for x in ints:
                         if isinstance(x.value,dict):interrupts.append(x.value)
                     if case['kind'] not in ('approve','reject'):break
-                    # Only auto-decide explicit order approval, never supply missing facts.
+                    # 只自动裁决明确的订单审批，绝不替用户补事实。
                     if any(not isinstance(x.value,dict) or not x.value.get('action_requests') for x in ints):break
                     decisions={x.id:{'decisions':[{'type':case['kind']} for a in x.value['action_requests']]} for x in ints}
-                    erp.phase='approved' if case['kind']=='approve' else 'rejected'
+                    adapter.phase='approved' if case['kind']=='approve' else 'rejected'
                     state=await graph.ainvoke(Command(resume=decisions),config)
                 ai=[m for m in state.get('messages',[]) if m.type=='ai' and not getattr(m,'tool_calls',[])]
                 output=text_content(ai[-1]) if ai else ''
             await asyncio.wait_for(conversation(),180)
         except Exception as exc:
-            error=type(exc).__name__ # Never log external exception strings (may contain credentials).
-        finally:reset_runtime(tokens)
+            error=type(exc).__name__ # 不记录外部异常字符串（可能含凭据）。
+        finally:
+            reset_runtime(tokens);reset_adapter()
     if case['kind']!='missing' and state.get('__interrupt__') and error is None:
         error='UnresolvedInterrupt'
     result={'id':case['id'],'kind':case['kind'],'seconds':round(time.perf_counter()-started,3),
-            'error':error,'answer':output,'interrupts':interrupts,'erp_events':erp.events,'orders':erp.orders,
+            'error':error,'answer':output,'interrupts':interrupts,'erp_events':adapter.events,
+            'orders':[order_view(o) for o in adapter.orders],
             'model_calls':usage.calls,'model_errors':usage.errors,'tool_calls':usage.tools,
             'review_decision':state.get('review_decision'),'review_signals':state.get('_review_signals')}
-    result.update(judge(case,erp,output,interrupts,error))
+    result.update(judge(case,adapter,output,interrupts,error))
     return result
 
 
@@ -138,16 +176,19 @@ async def run(args):
     from src.agent.config import LLM_API_KEY,LLM_MODEL,LLM_BASE_URL
     if not LLM_API_KEY:raise SystemExit('Missing local DeepSeek API key')
     if LLM_BASE_URL.rstrip('/') not in ('https://api.deepseek.com','https://api.deepseek.com/v1'):raise SystemExit('Unexpected model endpoint; inspect before running')
-    data=extended_cases() if args.extended else cases(args.dev)
+    if args.expiry:data=expiry_cases()
+    elif args.extended:data=extended_cases()
+    else:data=cases(args.dev)
     if args.limit:data=data[:args.limit]
     out=Path(args.out);out.mkdir(parents=True,exist_ok=False)
     (out/'dataset.json').write_text(json.dumps(data,ensure_ascii=False,indent=2))
     import hashlib
     meta={'dataset_sha256':fingerprint(data),'model':LLM_MODEL,'git_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
           'harness_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.glob('*.py')},
-          'scope':'production factory + real model; in-process ERP tool transport; memory Store/checkpointer; StateBackend; unsafe/external tools removed; no MCP SSE/real ERP/Docker validation',
-          'router':'DeepSeek non-thinking; forced for reproducibility','deadline_seconds':180,'max_input_output_tokens_soft':1000000,'dev':args.dev,
-          'planned_tasks':len(data),'case_design':'6 templates with numeric variants; not 18 independent business types', 'extended': args.extended}
+          'scope':'production factory + real model; FixtureAdapter injected via adapters.set_adapter; real MCP tool layer + real adapter logic; memory Store/checkpointer; StateBackend; unsafe/external tools removed; no MCP SSE/real ERP/Docker validation',
+          'router':'DeepSeek non-thinking; forced for reproducibility','deadline_seconds':180,'max_input_output_tokens_soft':1000000,
+          'dev':args.dev,'planned_tasks':len(data),'extended':args.extended,'expiry':args.expiry,
+          'case_design':'6 base + 6 extended + 3 expiry templates, 3 numeric variants each; not 45 independent business types'}
     (out/'manifest.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2))
     rows=[]
     for case in data:
@@ -161,5 +202,6 @@ async def run(args):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--dev',action='store_true');p.add_argument('--extended',action='store_true');p.add_argument('--limit',type=int);p.add_argument('--out',required=True)
+    p=argparse.ArgumentParser();p.add_argument('--dev',action='store_true');p.add_argument('--extended',action='store_true')
+    p.add_argument('--expiry',action='store_true');p.add_argument('--limit',type=int);p.add_argument('--out',required=True)
     asyncio.run(run(p.parse_args()))

@@ -55,3 +55,16 @@ def reset_adapter() -> None:
     """清空单例，下次 get_adapter() 重新构建。"""
     global _adapter
     _adapter = None
+
+
+def set_adapter(adapter: ErpAdapter) -> None:
+    """注入指定实现，绕过环境变量。
+
+    这是评测与测试的正式接缝：业务评测需要把工具层接到固定数据的夹具上，
+    而工具层是通过 get_adapter() 取实现的。直接改 _adapter 也能达到目的，
+    但那是私有变量，改名就会静默失效；这里给出一个明确支持的入口。
+
+    生产代码不要调用它。
+    """
+    global _adapter
+    _adapter = adapter
