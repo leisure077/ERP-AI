@@ -72,7 +72,7 @@ Adapter 只做三件事：**字段翻译**（`item_code` → `sku`）、**查询
                            │
 ┌──────────────────────────▼──────────────────────────────────┐
 │              Agent Core (DeepAgent)                          │
-│  LLM DeepSeek · 12 层中间件栈 · 2 个子Agent · 35 个工具        │
+│  LLM DeepSeek · 16 个中间件 · 2 个子Agent · 35 个工具           │
 └──────────────────────────┬──────────────────────────────────┘
                            │ MCP (SSE)
 ┌──────────────────────────▼──────────────────────────────────┐
@@ -127,6 +127,33 @@ Adapter 只做三件事：**字段翻译**（`item_code` → `sku`）、**查询
 
 后三个可用 `INTERRUPT_OPTIONAL_WRITE_TOOLS=true` 统一开启。库存出入库**不分配给任何子 Agent**，只由主 Agent 直接调用。
 
+## 业务规则引擎
+
+通用做法是把业务约束写成提示词里的一句话（"库存不足不要下单"）。这条路不可靠：模型听不听取决于当次推理，而且无法被测试。
+
+本项目把**没有判断空间的硬约束**下沉到代码层，在工具调用前拦截：
+
+```
+模型 → [业务规则中间件] → [HITL 审批] → [MCP 工具] → Adapter
+        block: 直接拦截              warn: 放行但追加提示
+```
+
+配置在 `src/agent/business_rules.yaml`，判定逻辑在 `src/agent/business_rules.py`：
+
+| 规则 | 作用工具 | 处置 | 为什么 |
+|---|---|---|---|
+| `hazard_supplier_license` | `order_create` / `order_update` | **拦截** | 无危化品资质的供应商不得供应危化品。合规问题，没有商量余地 |
+| `stock_issue_within_usable` | `stock_issue` | **拦截** | 出库不得超出**可用量**（过期与开瓶超期批次不计入） |
+| `duplicate_purchase_window` | `order_create` | 提示 | 同物料 90 天内已有在途单时提醒。补货与分批到货是合理场景，硬拦会误伤 |
+
+**为什么用 YAML 声明 + Python 判定，而不是表达式 DSL**：自写求值器要处理类型比较、缺失字段、日期解析与注入风险，成本远高于收益。现在新增一条规则 = 加一段 YAML + 一个 async 函数，判定逻辑可被单元测试直接覆盖。
+
+**规则出错时 fail-open 并显式告警**。规则检查与工具本身共用同一个 Adapter，Adapter 挂了写操作同样会失败，此时拦截并不能额外保护数据，反而会在抖动时把全部写操作卡死。所以选择放行，但把"该规则未执行"作为提示注入工具结果——故障可见，而不是静默通过。若将来接入独立的合规服务（另一个失败域），应改为 fail-closed。
+
+**与 HITL 的分工**：规则处理"没有判断空间"的硬约束，HITL 处理"需要人来决定"的金额与不可逆操作。规则先行，把明确违规自动拦掉，剩下的才轮到人审——避免用户批了却发现执行不了。
+
+测试：`python -m unittest src.test.test_business_rules`（21 项，覆盖三条规则的边界、fail-open 行为、block 优先于 warn、同步/异步两条钩子）。
+
 ## 三层记忆
 
 | 层 | 内容 | 介质 | 策略 |
@@ -171,14 +198,15 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 | 审查路由 | `evals/review_routing` v2：200 条（50 场景族 × 4 句） | 样本就绪，未跑 |
 | 组件回归 | 沙箱生命周期、记忆分层、混合审查 | 离线测试，全绿 |
 
-离线测试共 **110 项**：
+离线测试共 **131 项**：
 
 ```bash
-python -m unittest src.test.test_adapters              # 33
-python -m unittest src.test.test_business_eval         # 16
-python -m unittest src.test.test_review_routing_dataset # 12
-python -m unittest src.test.test_hybrid_review         # 15
-python -m src.test.test_memory_layer                   # 34
+python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
+python -m unittest src.test.test_business_rules        # 21  业务规则引擎
+python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器
+python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
+python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
+python -m src.test.test_memory_layer                   # 34  三层记忆
 ```
 
 Windows 控制台下需先设 `PYTHONIOENCODING=utf-8`，否则 `env_utils.load_env()` 打印告警时会抛 `UnicodeEncodeError`。
@@ -203,7 +231,9 @@ src/
 │   ├── main_agent.py           # create_main_agent() 组装入口
 │   ├── harness_config.yaml     # 四阶段 + 审查 rubric（声明式）
 │   ├── config.py               # 全局配置 + 写操作审批策略
-│   ├── middlewares/            # 12 层中间件
+│   ├── middlewares/            # 16 个中间件（含业务规则拦截）
+│   ├── business_rules.py       # ★ 规则判定引擎
+│   ├── business_rules.yaml     # ★ 规则声明
 │   ├── memory/                 # 三层记忆 + 系统提示词
 │   ├── subagents/configs/      # 子Agent（YAML 声明式）
 │   └── tools/                  # 图表/文档/搜索/HITL/记忆工具

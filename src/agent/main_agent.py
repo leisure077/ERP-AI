@@ -314,6 +314,7 @@ def create_main_agent(
     from .middlewares.memory_consolidation import MemoryConsolidationMiddleware
     from .middlewares.warm_memory import WarmMemoryMiddleware, WARM_MEMORY_SLOT
     from .middlewares.sandbox_breaker import SandboxCircuitBreakerMiddleware
+    from .middlewares.business_rules import BusinessRulesMiddleware
     # Harness 阶段状态机 + 评审器（真 Harness 架构核心）
     from .harness import HarnessPhaseMiddleware, load_harness_config
     from .middlewares.review_gate import ReviewExecutionGate, SafeRubricMiddleware
@@ -366,6 +367,7 @@ def create_main_agent(
         skills_sync_middleware,                                       # 4. 基础 Skills 同步
         user_skills_restore_middleware,                               # 5. 用户 Skills 恢复
         ToolsSummarizationMiddleware(),                               # 6. 摘要监控
+        BusinessRulesMiddleware(),                                    # 6.5 业务规则前置校验（拦截工具调用）
         MemoryUpdateMiddleware(store=store, user_id=user_context.user_id),      # 7. 偏好提取（WARM）
         MemoryConsolidationMiddleware(store=store, user_id=user_context.user_id),   # 7.5 情节归档 + 遗忘（COLD）
         SandboxCircuitBreakerMiddleware(failure_threshold=3, recovery_timeout=60),  # 8. 熔断器

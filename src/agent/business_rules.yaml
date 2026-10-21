@@ -1,0 +1,47 @@
+# ============================================================
+# 业务规则声明
+#
+# 本文件只声明"哪些规则生效、作用于哪些工具、违反时怎么办"。
+# 判定逻辑在 src/agent/business_rules.py 中实现。
+#
+# 为什么不做纯表达式 DSL：自写求值器容易引入注入风险与边界错误
+# （类型比较、缺失字段、日期解析），而"策略在配置、判定在代码"
+# 更易审计、易测试。新增规则 = 加一段声明 + 一个 async 判定函数。
+#
+# 规则在工具调用前执行（BusinessRulesMiddleware.awrap_tool_call）：
+#   block —— 直接拦截，不执行工具，向模型返回错误说明
+#   warn  —— 放行，但在工具结果后追加提示，让模型自己决定是否调整
+# ============================================================
+
+version: 1
+
+# 总开关。false 时所有规则都不生效（保留配置，便于对照实验）
+enabled: true
+
+rules:
+  # 危化品采购需要供应商具备经营资质。
+  # 这是实验室场景的硬门槛，属于合规问题，不是"建议"。
+  - id: hazard_supplier_license
+    description: 向无危化品经营资质的供应商采购危化品
+    applies_to: [order_create, order_update]
+    on_violation: block
+    enabled: true
+
+  # 出库不得超过可用量。
+  # 注意是"可用量"而非账面量：过期与开瓶超期的批次不计入。
+  - id: stock_issue_within_usable
+    description: 出库数量超过该物料的当前可用量
+    applies_to: [stock_issue]
+    on_violation: block
+    enabled: true
+
+  # 重复采购提示。
+  # 同一物料在窗口期内已有在途采购单时提醒，但不拦截 ——
+  # 补货、分批到货都是合理场景，硬拦会误伤。
+  - id: duplicate_purchase_window
+    description: 同一物料在窗口期内已有在途采购单
+    applies_to: [order_create]
+    on_violation: warn
+    enabled: true
+    params:
+      window_days: 90
