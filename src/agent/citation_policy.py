@@ -55,6 +55,10 @@ class Citation:
     what_if: bool = False
     open: Optional[str] = None
     open_args: Dict[str, Any] = field(default_factory=dict)
+    # 取数参数：id 表达"是谁"，target 表达"怎么取回来"，label 表达"人怎么读"。
+    # 分开之后详情接口不必解析 id 字符串（批号里带斜杠、行号带 #），
+    # "点击时当前行是否还是当初那一行"也有可比字段。
+    target: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -68,6 +72,8 @@ class Citation:
         if self.open:
             payload["open"] = self.open
             payload["open_args"] = dict(self.open_args)
+        if self.target:
+            payload["target"] = dict(self.target)
         return payload
 
 
@@ -115,6 +121,7 @@ def _supplier(row: Dict[str, Any], ctx: CitationContext) -> Citation:
         label=_join(bits),
         as_of=ctx.as_of,
         what_if=ctx.what_if,
+        target={"code": row.get("code")},
     )
 
 
@@ -134,6 +141,7 @@ def _item(row: Dict[str, Any], ctx: CitationContext) -> Citation:
         label=_join(bits),
         as_of=ctx.as_of,
         what_if=ctx.what_if,
+        target={"sku": row.get("sku")},
     )
 
 
@@ -152,6 +160,7 @@ def _price_row(row: Dict[str, Any], ctx: CitationContext) -> Citation:
         ),
         as_of=ctx.as_of,
         what_if=ctx.what_if,
+        target={"sku": row.get("sku")},
     )
 
 
@@ -168,6 +177,7 @@ def _lot(row: Dict[str, Any], ctx: CitationContext) -> Citation:
         label=_join(bits),
         as_of=ctx.as_of,
         what_if=ctx.what_if,
+        target={"sku": row.get("sku"), "batch_no": row.get("batch_no")},
     )
 
 
@@ -187,6 +197,7 @@ def _order(row: Dict[str, Any], ctx: CitationContext) -> Citation:
         label=_join(bits),
         as_of=ctx.as_of,
         what_if=ctx.what_if,
+        target={"order_no": row.get("order_no")},
     )
 
 
@@ -212,6 +223,13 @@ def _order_line(row: Dict[str, Any], ctx: CitationContext) -> Citation:
         ),
         as_of=ctx.as_of,
         what_if=ctx.what_if,
+        # 行级引用额外带 sku：详情接口回来时可比对"当前第 N 行还是不是这条物料"，
+        # 这就是漂移检测的数据基础，不需要回头解析 label 文本。
+        target={
+            "order_no": row.get("order_no"),
+            "line_no": line_no,
+            "sku": row.get("sku"),
+        },
     )
 
 
@@ -261,6 +279,7 @@ def _stock_warning(payload: Dict[str, Any], ctx: CitationContext) -> List[Citati
                 what_if=ctx.what_if,
                 open="stock_lots",
                 open_args={"sku": row.get("sku")},
+                target={"sku": row.get("sku")},
             )
         )
     return out

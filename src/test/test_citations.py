@@ -221,6 +221,34 @@ class CitationPolicyTests(unittest.TestCase):
         second = build_citations("item_page", self.call("item_page", {"size": 3}), _ctx())
         self.assertEqual([c.id for c in first], [c.id for c in second])
 
+    def test_citation_carries_target_for_detail_lookup(self):
+        """target 是详情接口的取数参数；缺失就只能回头解析 id 字符串。"""
+        adapter = get_adapter()
+        lot = adapter.lots[0]
+        payload = self.call("stock_lots", {"sku": lot.sku})
+        citation = build_citations("stock_lots", payload, _ctx())[0]
+
+        self.assertEqual(
+            citation.target,
+            {"sku": lot.sku, "batch_no": payload["records"][0]["batch_no"]},
+        )
+        self.assertIn("target", citation.to_dict())
+
+    def test_order_line_target_carries_sku_for_drift_check(self):
+        payload = self.call("order_search_lines", {})
+        record = payload["records"][0]
+        citation = build_citations("order_search_lines", payload, _ctx())[0]
+
+        self.assertEqual(citation.target["line_no"], record["line_no"])
+        self.assertEqual(citation.target["sku"], record["sku"])
+        self.assertEqual(citation.target["order_no"], record["order_no"])
+
+    def test_query_citation_has_no_target(self):
+        """聚合引用没有单条记录可取，带 target 会诱导前端去请求。"""
+        citation = build_citations("stock_summary", self.call("stock_summary"), _ctx())[0]
+        self.assertEqual(citation.target, {})
+        self.assertNotIn("target", citation.to_dict())
+
 
 class CitationMiddlewareTests(unittest.TestCase):
     """中间件的注入、登记与降级。"""

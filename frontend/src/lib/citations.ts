@@ -115,6 +115,9 @@ export function normalizeCitations(raw: unknown): Citation[] {
       ...(record.open_args && typeof record.open_args === "object"
         ? { open_args: record.open_args as Record<string, unknown> }
         : {}),
+      ...(record.target && typeof record.target === "object"
+        ? { target: record.target as Record<string, unknown> }
+        : {}),
     });
   }
   return result;

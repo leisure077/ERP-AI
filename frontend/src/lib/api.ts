@@ -1,4 +1,9 @@
-import { Conversation, ChatRequest, ResumeRequest } from "./types";
+import {
+  Conversation,
+  ChatRequest,
+  ResumeRequest,
+  CitationResolveResult,
+} from "./types";
 
 const BASE_URL = "http://localhost:8000/api";
 
@@ -63,6 +68,15 @@ export async function resumeChat(
 export async function getChatState(threadId: string) {
   const res = await fetch(`${BASE_URL}/chat/${threadId}/state`);
   if (!res.ok) throw new Error(`State failed: ${res.status}`);
+  return res.json();
+}
+
+// ===== 引用详情 =====
+// 只读接口。查不到时后端仍返回 200 + found=false，
+// 因此这里抛异常只代表"连不上/服务出错"，与"记录已不存在"是两件事。
+export async function resolveCitation(id: string): Promise<CitationResolveResult> {
+  const res = await fetch(`${BASE_URL}/citations/resolve?id=${encodeURIComponent(id)}`);
+  if (!res.ok) throw new Error(`Resolve failed: ${res.status}`);
   return res.json();
 }
 

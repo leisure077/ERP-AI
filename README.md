@@ -249,9 +249,11 @@ python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供
   「来自更早的会话」需要持久化引用索引才能断言，未做，也不写走不到的分支。
 - `what_if: true`（推演基准日）的 citation 渲染为「推演」标签，且不得与实盘引用混排在同一段结论里。
   前端检测到同一条回答里既有推演又有实盘时，在脚注区顶部给出警示。
-- 点击引用目前只做「定位到该条脚注并高亮」，不打开记录详情：后端尚无单条记录查询接口。
-  按本项目一贯原则，不写一个查不到数据的分支；详情与 404 降级待该接口落地后再补。
-- 前端开发夹具 `?fixture=citation`（需 `NEXT_PUBLIC_CITATION_FIXTURE=1`）仅用于核对渲染，
+- 点击引用打开详情抽屉，实时请求 `GET /api/citations/resolve?id=...`：返回该记录**当前**状态。
+  查不到时仍返回 200 + `found=false`，"记录不存在"是正常结果而不是接口错误。
+  行级引用会比对 `target.sku` 与当前行，不一致提示「该明细行已变更」。
+- 脚注区永远用快照，抽屉才实时取数——两者分开，所以记录被删也不会让历史消息报错。
+- 前端开发夹具 `?fixture=citation`（需 `NEXT_PUBLIC_CITATION_FIXTURE=1`）仅用于核对渲染与抽屉，
   非生产环境才生效。
 
 ### 链路
@@ -264,13 +266,18 @@ python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供
               SSE done: {citations, invalid_citations, citation_verified}
               display_messages: citations[] 随消息落库（index 一并存）
                                                     ▼
-                          前端只渲染快照，不查库、不补算
+                    前端渲染快照（不查库）──点击──▶ 实时详情接口
+                                                     GET /api/citations/resolve
 ```
 
 每条消息独立编号；同一 id 在一次回答内复用序号。后端不改写正文（Markdown 里含代码块与链接，
 服务端正则替换一旦漏转义就会破坏内容且无法回滚），只给出 id→序号的映射。
 
-完整设计与降级策略见 [`docs/CITATION.md`](docs/CITATION.md)，测试：`python -m unittest src.test.test_citations src.test.test_citation_render`（26 + 17 项）。
+渲染与取数刻意分开：脚注来自消息快照，永不失败；只有点击才请求当前状态，因此"记录已被删除"
+是抽屉里的一句话，不是页面错误。
+
+完整设计与降级策略见 [`docs/CITATION.md`](docs/CITATION.md)，
+测试：`python -m unittest src.test.test_citations src.test.test_citation_render src.test.test_citation_resolver`（29 + 17 + 18 项）。
 
 ## 三层记忆
 
@@ -316,15 +323,16 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 | 审查路由 | `evals/review_routing` v2：200 条（50 场景族 × 4 句） | 样本就绪，未跑 |
 | 组件回归 | 沙箱生命周期、记忆分层、混合审查 | 离线测试，全绿 |
 
-离线测试共 **191 项**：
+离线测试共 **212 项**：
 
 ```bash
 python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
 python -m unittest src.test.test_business_rules        # 21  业务规则引擎
 python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器
 python -m unittest src.test.test_patrol                # 17  主动巡检口径一致性
-python -m unittest src.test.test_citations             # 26  引用策略与打标
+python -m unittest src.test.test_citations             # 29  引用策略与打标
 python -m unittest src.test.test_citation_render       # 17  引用编号与持久化
+python -m unittest src.test.test_citation_resolver     # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
 python -m src.test.test_memory_layer                   # 34  三层记忆
@@ -363,7 +371,7 @@ src/
 ├── mcp_server/
 │   ├── adapters/               # ★ 防腐层：DTO / Adapter / Mock / ERPNext
 │   └── tools/                  # 25 个 MCP 工具（4 组）
-├── api_view/                   # FastAPI + MongoDB 持久化
+├── api_view/                   # FastAPI + MongoDB 持久化 + 引用详情接口
 ├── jobs/                       # 离线任务（主动巡检）
 └── skills/procurement/         # 可渐进披露的技能文档
 evals/

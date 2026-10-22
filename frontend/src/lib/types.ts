@@ -50,6 +50,19 @@ export interface Citation {
   // 仅 kind === "computed" 时出现：点击后应打开哪个工具看来源
   open?: string;
   open_args?: Record<string, unknown>;
+  // 取数参数：详情接口用它定位记录，行级引用还用它比对"当前行是否变了"
+  target?: Record<string, unknown>;
+}
+
+export interface CitationResolveResult {
+  id: string;
+  kind?: string;
+  found: boolean;
+  reason?: string;
+  message?: string;
+  as_of?: string;
+  data?: Record<string, unknown>;
+  line?: Record<string, unknown>;
 }
 
 export interface InvalidCitation {

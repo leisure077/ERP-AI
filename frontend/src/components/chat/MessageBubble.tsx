@@ -14,6 +14,7 @@ import ToolCallDisplay from "./ToolCallDisplay";
 import StreamingText from "./StreamingText";
 import CitationMarker from "./CitationMarker";
 import CitationFootnotes from "./CitationFootnotes";
+import CitationDetail from "./CitationDetail";
 
 interface Props {
   message: ChatMessage;
@@ -44,6 +45,7 @@ export default function MessageBubble({
   }, [citations]);
 
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [selected, setSelected] = useState<Citation | null>(null);
 
   const hasMarkers = message.content.includes("[cite:");
 
@@ -56,8 +58,10 @@ export default function MessageBubble({
       window.setTimeout(() => {
         setActiveIndex((current) => (current === index ? null : current));
       }, 2000);
+      // 打开详情抽屉：这里才发起实时请求，脚注区始终只用快照
+      setSelected(byIndex.get(index) ?? null);
     },
-    [message.id]
+    [message.id, byIndex]
   );
 
   /**
@@ -182,6 +186,9 @@ export default function MessageBubble({
           <User size={16} className="text-gray-600" />
         </div>
       )}
+
+      {/* 详情抽屉：只读、实时取数；citation 为空时不渲染 */}
+      <CitationDetail citation={selected} onClose={() => setSelected(null)} />
     </div>
   );
 }
