@@ -1,6 +1,6 @@
 """
 主入口：create_main_agent() + precompute_agent_context()
-DeepAgent 核心组装 — 严格遵循 Harness Engineering 架构
+主 Agent 组装 —— 基于 deepagents 框架，遵循 Harness Engineering 四阶段架构
 """
 import io
 import tarfile

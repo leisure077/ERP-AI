@@ -1,4 +1,9 @@
-"""Create a transparent, local interview evidence report from one frozen run."""
+"""从一次冻结的历史运行生成本地证据报告。
+
+⚠️ 本脚本**固定读取 results/test-v1**，那是改造前（摩托车零部件领域）的 18 条基础跑分，
+仅作历史留档。改造后的实验室耗材跑分请汇总 results/<run>/summary.json，
+不要用本脚本生成——否则会把旧数据标成新领域的成绩。
+"""
 import json
 import statistics
 from pathlib import Path

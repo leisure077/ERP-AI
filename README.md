@@ -277,6 +277,7 @@ python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供
 是抽屉里的一句话，不是页面错误。
 
 完整设计与降级策略见 [`docs/CITATION.md`](docs/CITATION.md)，
+前端逐项核对清单见 [`docs/CHECKLIST-citation-frontend.md`](docs/CHECKLIST-citation-frontend.md)，
 测试：`python -m unittest src.test.test_citations src.test.test_citation_render src.test.test_citation_resolver`（29 + 17 + 18 项）。
 
 ## 三层记忆
@@ -312,6 +313,10 @@ cd frontend && npm run dev                # :3000
 MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载工具。
 
 默认 `ERP_ADAPTER=mock`，需要 MongoDB 与 DeepSeek Key；Docker 沙箱在只有对话/查询的场景下可以不起。
+
+`npm run dev` 若报 `Failed to write app endpoint /page`（Turbopack 的 PostCSS 子进程
+在部分 Windows 环境退出码 `0xc0000142`），改用 `npx next dev --webpack`。
+完整环境说明、测试命令与已知坑见 [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md)。
 
 ## 评测现状
 
@@ -378,7 +383,7 @@ evals/
 ├── business/                   # 业务验收（45 条）
 └── review_routing/             # 路由评测（v1 + v2）
 frontend/                       # Next.js 16 + React 19
-docs/                           # 设计文档（防腐层、引用溯源）
+docs/                           # 设计文档（防腐层、引用溯源、开发环境）
 ```
 
 ## 项目演进

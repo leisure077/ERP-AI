@@ -37,7 +37,7 @@ export default function Sidebar({
         onDelete={onDeleteThread}
       />
       <div className="px-4 py-3 border-t border-gray-200">
-        <span className="text-[11px] text-gray-400">DeepAgent v1.0.0</span>
+        <span className="text-[11px] text-gray-400">Lab Agent v2.0.0</span>
       </div>
     </aside>
   );

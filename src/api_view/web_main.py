@@ -48,7 +48,7 @@ async def _sandbox_maintenance(stop_event: asyncio.Event) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
-    web_logger.info("Starting ERP Agent Web Server...")
+    web_logger.info("Starting Lab Consumable Agent Web Server...")
     stop_event = asyncio.Event()
     maintenance_task = None
     try:
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
         )
         yield
     finally:
-        web_logger.info("Shutting down ERP Agent Web Server...")
+        web_logger.info("Shutting down Lab Consumable Agent Web Server...")
         stop_event.set()
         if maintenance_task is not None:
             maintenance_task.cancel()
@@ -111,7 +111,7 @@ async def download_file(filename: str):
 
 @app.get("/")
 async def root():
-    return {"message": "DeepAgent 智能采购助手 API", "version": "1.0.0"}
+    return {"message": "实验室耗材采购助手 API", "version": "2.0.0"}
 
 
 @app.get("/health")
