@@ -28,6 +28,7 @@ ERPNext 的 docstatus 只有三个值：0 草稿 / 1 已提交 / 2 已取消。�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from typing import Any, Dict, List, Optional
@@ -52,6 +53,27 @@ from .efficacy import is_expiring_soon
 
 # ERPNext 站点地址与凭据，来自环境变量（见 server_config.py）
 DEFAULT_TIMEOUT = 30
+
+
+def stable_id(kind: str, *parts: Any) -> int:
+    """由业务主键派生稳定的整型 id。
+
+    为什么不能用内置 ``hash()``
+    -------------------------
+    Python 的字符串哈希**逐进程加盐**（受 PYTHONHASHSEED 影响）。用它算 id 的后果是：
+    进程重启后同一张单据得到不同的 id，而 ``get_order(id)`` 之类的查询会**静默返回空**——
+    没有异常、没有日志，只是"查不到"。这类故障排查成本极高，所以不能用。
+
+    这里改为 sha256 前 8 字节：
+    - 跨进程、跨机器一致（纯内容派生，不依赖任何运行时状态）
+    - 64 位空间，1 万条记录的碰撞概率约 5e-12，实际可忽略
+    - 与 ``kind`` 一起参与派生，避免"供应商 X"和"物料 X"撞成同一个 id
+
+    注意：这仍不是"可反查"的 id——拿到整数无法还原出单据名。
+    需要按业务键取数的路径请走 ``get_consumable_by_sku`` 这类自然键方法。
+    """
+    key = "\x1f".join([kind, *(str(p) for p in parts)])
+    return int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], "big")
 
 
 class ERPNextAdapter(ErpAdapter):
@@ -182,7 +204,7 @@ class ERPNextAdapter(ErpAdapter):
 
     def _to_supplier(self, row: Dict[str, Any]) -> Supplier:
         return Supplier(
-            id=abs(hash(row.get("name") or "")) % (10 ** 8),
+            id=stable_id("supplier", row.get("name") or ""),
             code=row.get("name") or "",
             name=row.get("supplier_name") or row.get("name") or "",
             contact=row.get("contact_person"),
@@ -199,7 +221,7 @@ class ERPNextAdapter(ErpAdapter):
 
     def _to_consumable(self, row: Dict[str, Any]) -> Consumable:
         return Consumable(
-            id=abs(hash(row.get("item_code") or "")) % (10 ** 8),
+            id=stable_id("item", row.get("item_code") or ""),
             sku=row.get("item_code") or "",
             name=row.get("item_name") or row.get("item_code") or "",
             category=row.get("item_group") or "未分类",
@@ -209,7 +231,11 @@ class ERPNextAdapter(ErpAdapter):
             unit=row.get("stock_uom") or "件",
             ref_price=float(row.get("standard_rate") or 0.0),
             safety_stock=int(row.get("safety_stock") or 0),
-            supplier_id=0,  # ERPNext 的供应关系在 Item Supplier 子表里，按需另行关联
+            # 与 Supplier.id 用同一套派生规则：这样 item.supplier_id == supplier.id，
+            # 按供应商筛选才可能命中。此前写死 0 会让筛选永远为空。
+            supplier_id=stable_id("supplier", row["custom_default_supplier"])
+            if row.get("custom_default_supplier")
+            else 0,
             supplier_name=row.get("custom_default_supplier") or "",
             cas_no=row.get("custom_cas_no"),
             purity=row.get("custom_purity"),
@@ -221,7 +247,12 @@ class ERPNextAdapter(ErpAdapter):
     def _to_lot(self, bin_row: Dict[str, Any], batch_row: Optional[Dict[str, Any]] = None) -> StockLot:
         batch = batch_row or {}
         return StockLot(
-            id=abs(hash(f"{bin_row.get('item_code')}{bin_row.get('warehouse')}{batch.get('name', '')}")) % (10 ** 8),
+            id=stable_id(
+                "lot",
+                bin_row.get("item_code"),
+                bin_row.get("warehouse"),
+                batch.get("name", ""),
+            ),
             sku=bin_row.get("item_code") or "",
             name=bin_row.get("item_name") or bin_row.get("item_code") or "",
             warehouse=bin_row.get("warehouse") or "",
@@ -246,9 +277,12 @@ class ERPNextAdapter(ErpAdapter):
             for item in (row.get("items") or [])
         ]
         return PurchaseOrder(
-            id=abs(hash(row.get("name") or "")) % (10 ** 8),
+            id=stable_id("order", row.get("name") or ""),
             order_no=row.get("name") or "",
-            supplier_id=0,
+            # 同上：与 Supplier.id 同源，否则按供应商筛订单永远筛不出结果
+            supplier_id=stable_id("supplier", row["supplier"])
+            if row.get("supplier")
+            else 0,
             supplier_name=row.get("supplier") or "",
             lines=lines,
             total_amount=float(row.get("grand_total") or 0.0),
@@ -311,10 +345,11 @@ class ERPNextAdapter(ErpAdapter):
 
     async def get_supplier(self, supplier_id: int) -> Optional[Supplier]:
         # 领域模型用整数 ID，ERPNext 用单据名做主键，这里需要一次名称解析。
-        # 生产实现应缓存 name → id 映射，避免每次查询都全表扫描。
+        # 注意：整型 id 不可反查，只能扫描比对——数据量大时应改为按 code 直接取，
+        # 或者维护一张稳定的 name → id 映射表。1000 条之外的项目这里查不到。
         rows = await self._list("Supplier", ["name"], limit_page_length=1000)
         for row in rows:
-            if abs(hash(row.get("name") or "")) % (10 ** 8) == supplier_id:
+            if stable_id("supplier", row.get("name") or "") == supplier_id:
                 return self._to_supplier(await self._get("Supplier", row["name"]))
         return None
 
@@ -394,9 +429,11 @@ class ERPNextAdapter(ErpAdapter):
         return Page(records=items, total=total, current=current, size=size)
 
     async def get_consumable(self, consumable_id: int) -> Optional[Consumable]:
+        # 按整型 id 取物料需要扫描比对（id 不可反查）。能用 sku 的路径请走
+        # get_consumable_by_sku——那是 O(1) 的直接取数。
         rows = await self._list("Item", ["item_code"], limit_page_length=1000)
         for row in rows:
-            if abs(hash(row.get("item_code") or "")) % (10 ** 8) == consumable_id:
+            if stable_id("item", row.get("item_code") or "") == consumable_id:
                 return self._to_consumable(await self._get("Item", row["item_code"]))
         return None
 
@@ -406,13 +443,32 @@ class ERPNextAdapter(ErpAdapter):
     async def list_consumables_by_supplier(
         self, supplier_id: int, limit: int = 50
     ) -> List[Consumable]:
-        # Item Supplier 子表按 supplier 过滤需要走 Item Price 或自定义字段，
-        # 标准实现下退化为全量过滤，数据量时应改为服务端过滤。
+        """按供应商取物料。
+
+        整型 id 不可反查，因此先用一次 Supplier 名称扫描把它还原成供应商名，
+        再按 Item.custom_default_supplier 做服务端过滤（该字段是本项目的自定义字段）。
+
+        此前这里直接返回前 ``limit`` 条物料、完全没用 supplier_id——
+        表现是"有数据、但都是别家供应商的"，比返回空更难发现。
+        """
+        supplier_rows = await self._list("Supplier", ["name"], limit_page_length=1000)
+        supplier_name = next(
+            (
+                row.get("name")
+                for row in supplier_rows
+                if stable_id("supplier", row.get("name") or "") == supplier_id
+            ),
+            None,
+        )
+        if not supplier_name:
+            return []
+
         rows = await self._list(
             "Item",
             ["item_code", "item_name", "item_group", "brand", "stock_uom", "standard_rate",
              "safety_stock", "custom_cas_no", "custom_storage_condition", "custom_hazard_class",
              "custom_default_supplier"],
+            filters=[["custom_default_supplier", "=", supplier_name]],
             limit_page_length=limit,
         )
         return [self._to_consumable(row) for row in rows]
@@ -666,9 +722,10 @@ class ERPNextAdapter(ErpAdapter):
         return Page(records=orders, total=total, current=current, size=size)
 
     async def get_order(self, order_id: int) -> Optional[PurchaseOrder]:
+        # 同上：能用 order_no 时优先走自然键，这里仅作兼容
         rows = await self._list("Purchase Order", ["name"], limit_page_length=1000)
         for row in rows:
-            if abs(hash(row.get("name") or "")) % (10 ** 8) == order_id:
+            if stable_id("order", row.get("name") or "") == order_id:
                 return self._to_order(await self._get("Purchase Order", row["name"]))
         return None
 

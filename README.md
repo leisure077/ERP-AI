@@ -217,8 +217,11 @@ python -m src.jobs.patrol --fail-on-findings     # 有异常时退出码 1，供
 ### 三个关键决策
 
 **① id 用业务主键，而不是整型 id。** 格式 `lot:{sku}/{batch_no}`、`order:{order_no}`。
-`ERPNextAdapter` 的整型 id 由 `hash()` 派生，Python 字符串哈希逐进程加盐——实测同一张订单两次运行得到
-`41089942` 与 `64142302`。拿它做引用，**重启后全部失效且不报错**。
+
+原因很具体：`ERPNextAdapter` 原本用 `abs(hash(name)) % 10**8` 生成 id，而 Python 字符串哈希
+逐进程加盐——实测同一张订单两次运行得到 `41089942` 与 `64142302`，拿它做引用**重启后全部失效且不报错**。
+该缺陷已修（改为 sha256 派生，跨进程稳定），但整型 id 仍然**不可反查**（拿到整数还原不出单据名），
+所以引用继续用自然键，而不是修好之后又去依赖它。
 
 **② 打标集中在策略表，工具零改动。** 25 个工具该不该打、打成什么类型，全部写在
 `src/agent/citation_policy.py`。工具继续返回纯 DTO，不需要 import 任何 citation 模块。
@@ -328,10 +331,11 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 | 审查路由 | `evals/review_routing` v2：200 条（50 场景族 × 4 句） | 样本就绪，未跑 |
 | 组件回归 | 沙箱生命周期、记忆分层、混合审查 | 离线测试，全绿 |
 
-离线测试共 **212 项**：
+离线测试共 **220 项**：
 
 ```bash
 python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
+python -m unittest src.test.test_erpnext_ids           # 8   ERPNext id 跨进程稳定性
 python -m unittest src.test.test_business_rules        # 21  业务规则引擎
 python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器
 python -m unittest src.test.test_patrol                # 17  主动巡检口径一致性

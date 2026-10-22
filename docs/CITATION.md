@@ -26,11 +26,15 @@ query:price_compare:甲醇@500mL
 
 ### 为什么不用 `lot_id` / `order_id`
 
-`ERPNextAdapter` 的整型 id 由 `abs(hash(name)) % 10**8` 派生，而 Python 字符串哈希**逐进程加盐**。
+`ERPNextAdapter` 原本用 `abs(hash(name)) % 10**8` 派生整型 id，而 Python 字符串哈希**逐进程加盐**。
 实测同一张订单 `PO0046` 两次运行分别得到 `41089942` 与 `64142302`。
 
 后果是静默的：id 格式合法、查不到记录、面板不报错。**重启后全部引用失效**，而这正是
 "看起来能用"最危险的一类故障。`batch_no` / `order_no` / `sku` / `code` 是上游单据的真实主键，天然稳定。
+
+> 该缺陷已单独修复（见文末附录）：id 改为 sha256 派生，跨进程稳定。
+> 但整型 id **仍不可反查**——拿到整数还原不出单据名，按 id 取数只能全表扫描。
+> 所以 citation 继续用自然键，不因为"修好了"就改成依赖整型 id。
 
 ### 为什么不加实体前缀独立短 id
 
@@ -371,18 +375,30 @@ C 的提交信息里会明确写"未做构建验证"，并附 5 步手工核对�
 - **子 Agent 也需打标。** 分析类任务由 `procurement-analyst` 子图执行，其结果不进主 Agent 消息历史。
   Commit A 在 `subagents/loader.py` 里为每个子 Agent 挂同一个中间件并追加 `CITATION_GUIDE`，
   同时引入会话级注册表以避免校验误判。
-- **ERPNext 整型 id 跨进程不稳定**属独立缺陷，不并入本轮，见下。
+- **ERPNext 整型 id 跨进程不稳定**已单独立项并修复，见下。
 
 ---
 
-## 附：独立缺陷立项 —— ERPNextAdapter 整型 id 不稳定
+## 附：ERPNextAdapter 整型 id 不稳定（已修）
 
 | 项 | 内容 |
 |---|---|
-| 位置 | `src/mcp_server/adapters/erpnext_adapter.py`，多处 `abs(hash(name)) % 10**8` |
+| 位置 | `src/mcp_server/adapters/erpnext_adapter.py`，原本七处 `abs(hash(name)) % 10**8` |
 | 影响方法 | `get_consumable(id)`、`get_order(id)`、`get_supplier(id)` 及所有以整型 id 为入参的路径 |
 | 失效表现 | 进程重启后同一单据算出新 id；查询静默返回空或错记录，不抛异常 |
-| 修法一 | id 由稳定键派生（`zlib.crc32(name)`），保留整型契约 |
-| 修法二 | 入参改自然键（`order_no` / `sku` / `code`），彻底去掉整型 id 依赖 |
-| 建议 | 修法二。整型 id 本就不是上游主键，改成自然键与 citation 口径一致 |
-| 优先级 | 不阻塞 citation（本设计已绕开），但**上线前必修** |
+| 实际做法 | `stable_id(kind, *parts)`：sha256 前 8 字节，跨进程/跨机器一致；`kind` 参与派生避免跨实体撞号 |
+| 为什么不用 crc32 | crc32 只有 32 位，1 万条记录的碰撞概率约 1%（生日问题），撞了会**取错记录**且不报错 |
+| 为什么没改自然键 | 改入参要动工具契约、提示词与子 Agent YAML。本轮先把"不稳定"这个**会产生错误结果**的部分修掉；自然键迁移见下方遗留 |
+| 顺带修掉的关系错误 | `_to_order.supplier_id` / `_to_consumable.supplier_id` 原先写死 `0`，导致"按供应商筛订单"永远筛不出、`list_consumables_by_supplier` 直接返回前 N 条**别家供应商**的物料。现统一用 `stable_id("supplier", 名称)`，与 `Supplier.id` 同源 |
+
+验证：`src/test/test_erpnext_ids.py`（8 项）。核心一条用两个不同的 `PYTHONHASHSEED`
+各起一个子进程比对 id——同进程内测不出来，必须跨进程。实测对比：
+
+```
+seed=1  旧实现 abs(hash)%1e8 = 36857902      新实现 = 9668775236264703449
+seed=2  旧实现 abs(hash)%1e8 = 50961487      新实现 = 9668775236264703449
+```
+
+**遗留（未做）**：整型 id 仍不可反查，`get_*` 只能扫描前 1000 条比对。
+彻底解法是把这些入参改成自然键（`order_no` / `sku` / `code`），需要同步改工具契约、
+两个子 Agent 的 YAML 与提示词，作为独立变更再做。当前 citation 已全程使用自然键，不受影响。

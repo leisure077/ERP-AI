@@ -38,6 +38,7 @@ cd frontend && npm run dev                # :3000
 export PYTHONIOENCODING=utf-8
 
 python -m unittest src.test.test_adapters               # 33  防腐层与工具契约
+python -m unittest src.test.test_erpnext_ids            # 8   ERPNext id 跨进程稳定性
 python -m unittest src.test.test_business_rules         # 21  业务规则引擎
 python -m unittest src.test.test_patrol                 # 17  主动巡检口径
 python -m unittest src.test.test_business_eval          # 16  评测样本与判定器
@@ -51,7 +52,7 @@ python -m unittest src.test.test_hybrid_review          # 15  混合审查路由
 python -m src.test.test_memory_layer                    # 34
 ```
 
-共 **212 项**。前端没有测试框架，验证方式：
+共 **220 项**。前端没有测试框架，验证方式：
 
 ```bash
 cd frontend
