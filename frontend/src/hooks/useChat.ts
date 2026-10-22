@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { ChatMessage, ToolCallInfo, SSEEvent, InterruptData, TodoItem } from "@/lib/types";
+import { normalizeCitations, normalizeInvalidCitations } from "@/lib/citations";
 import { streamChat, resumeChat } from "@/lib/api";
 import { useSSE } from "./useSSE";
 
@@ -160,7 +161,7 @@ export function useChat() {
           break;
         }
 
-        case "done":
+        case "done": {
           setStreaming(false);
           setPhase("done");
           setPhaseLabel("✅ 完成");
@@ -172,6 +173,24 @@ export function useChat() {
           if (event.interrupted) {
             setInterrupted(true);
           }
+
+          // 引用只能在 done 里写进消息：updateAssistantMessage 每次 token 都会
+          // 重建整个消息对象（只带 id/role/content/toolCalls/timestamp），
+          // 提前写入会被下一次 token 冲掉。
+          const citations = normalizeCitations(event.citations);
+          const invalidCitations = normalizeInvalidCitations(event.invalid_citations);
+          const citationVerified = event.citation_verified !== false;
+          if (citations.length > 0 || invalidCitations.length > 0 || !citationVerified) {
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (!last || last.role !== "assistant") return prev;
+              return [
+                ...prev.slice(0, -1),
+                { ...last, citations, invalidCitations, citationVerified },
+              ];
+            });
+          }
+
           // 检查排队队列，有消息自动发出
           const q = pendingQueueRef.current;
           if (q.length > 0) {
@@ -181,6 +200,7 @@ export function useChat() {
             setTimeout(() => doSend(next), 50);
           }
           break;
+        }
       }
     },
     [updateAssistantMessage]

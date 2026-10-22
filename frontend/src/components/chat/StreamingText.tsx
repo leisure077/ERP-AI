@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { stripCitationMarkers } from "@/lib/citations";
 
 interface Props {
   text: string;
@@ -73,7 +74,9 @@ export default function StreamingText({ text, speed = 2 }: Props) {
     );
   }
 
-  const displayedText = text.slice(0, displayedCount);
+  // 流式阶段去掉引用标记：打字机是逐字的，不处理会看到 [cite: item:R0 这种碎片。
+  // 完整标记与未写完的尾巴都去掉；done 之后由 MessageBubble 渲染成上标。
+  const displayedText = stripCitationMarkers(text.slice(0, displayedCount));
   const isComplete = displayedCount >= text.length;
 
   return (

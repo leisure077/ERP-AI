@@ -33,10 +33,39 @@ export interface SSEInterruptEvent {
   data: InterruptData;
 }
 
+// ===== 引用溯源 =====
+// 字段名与后端 src/agent/citation_policy.py 的 Citation.to_dict() 逐字一致。
+// 注意：SSE 走 snake_case（invalid_citations / citation_verified），
+// 持久化消息走 camelCase（invalidCitations / citationVerified），
+// 两个来源不同名，映射处不可混用。
+export type CitationKind = "record" | "computed" | "query";
+
+export interface Citation {
+  index: number;
+  id: string;
+  kind: CitationKind;
+  label: string;
+  as_of: string;
+  what_if: boolean;
+  // 仅 kind === "computed" 时出现：点击后应打开哪个工具看来源
+  open?: string;
+  open_args?: Record<string, unknown>;
+}
+
+export interface InvalidCitation {
+  id: string;
+  reason: string;
+  message: string;
+}
+
 export interface SSEDoneEvent {
   type: "done";
   thread_id: string;
   interrupted: boolean;
+  // 后端可能不带这些字段（旧版本 / 渲染失败），一律按可选处理
+  citations?: Citation[];
+  invalid_citations?: InvalidCitation[];
+  citation_verified?: boolean;
 }
 
 export interface SSEThinkingEvent {
@@ -102,6 +131,11 @@ export interface ChatMessage {
   source?: string;
   toolCalls?: ToolCallInfo[];
   timestamp: number;
+  // 引用快照：随消息持久化，渲染时只读这份数据，不查库、不补算。
+  // 老消息没有这两个字段，读取时归一化为空数组。
+  citations?: Citation[];
+  invalidCitations?: InvalidCitation[];
+  citationVerified?: boolean;
 }
 
 // ===== TODO 任务列表 =====

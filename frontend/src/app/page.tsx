@@ -6,12 +6,30 @@ import ChatArea from "@/components/chat/ChatArea";
 import { useChat } from "@/hooks/useChat";
 import { useHistory } from "@/hooks/useHistory";
 import { getMessages } from "@/lib/api";
+import { normalizeCitations, normalizeInvalidCitations } from "@/lib/citations";
+import {
+  CITATION_FIXTURE_ENABLED,
+  CITATION_FIXTURE_THREAD_ID,
+  citationFixtureMessages,
+} from "@/lib/citation-fixture";
 import { ChatMessage } from "@/lib/types";
 
 export default function Home() {
   const chat = useChat();
   const history = useHistory();
   const wasStreaming = useRef(false);
+
+  // 开发夹具：仅 NODE_ENV !== production 且 NEXT_PUBLIC_CITATION_FIXTURE=1 时生效。
+  // 用于人工核对引用渲染，不参与任何业务逻辑，上线环境为死代码。
+  const { loadThread } = chat;
+  const fixtureLoaded = useRef(false);
+  useEffect(() => {
+    if (fixtureLoaded.current || !CITATION_FIXTURE_ENABLED) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("fixture") !== "citation") return;
+    fixtureLoaded.current = true;
+    loadThread(CITATION_FIXTURE_THREAD_ID, citationFixtureMessages());
+  }, [loadThread]);
 
   // 聊天结束后自动刷新历史列表
   useEffect(() => {
@@ -35,6 +53,11 @@ export default function Home() {
             source: m.source as string | undefined,
             toolCalls: m.toolCalls as ChatMessage["toolCalls"],
             timestamp: (m.timestamp as number) || Date.now(),
+            // 引用快照必须显式保留：这个映射只挑选需要的字段，其余会被丢弃。
+            // 漏掉这两行，表现是"实时对话有脚注、刷新后没了"，且不报错。
+            citations: normalizeCitations(m.citations),
+            invalidCitations: normalizeInvalidCitations(m.invalidCitations),
+            citationVerified: m.citationVerified !== false,
           })
         );
         chat.loadThread(threadId, msgs);
