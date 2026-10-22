@@ -53,6 +53,10 @@ cd /home/administrator/projects/ERP-AGENT-open-source
 python -m evals.review_routing.run --dataset v2 --output evals/review_routing/results/paired-v2
 ```
 
+跑之前先过预检（不需要 Key）：`python -m evals.preflight`。
+它会核对两版的规模与划分（200 条 / dev 80 / test 120 / 标签 100:100）、
+v1 是否与已发布 manifest 的哈希一致、v2 是否与生成器逐字一致。
+
 每个样本两种模型交错运行，默认总并发 2；不要与高负载任务同时跑延迟测试。
 相同参数和输出目录可续跑，已有结果不再次请求；更改配置/模型/样本请使用新目录。
 401/402/403 停止后续任务，最多可能有其他已在途任务；429/529 无重试，计入失败。
