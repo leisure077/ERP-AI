@@ -82,12 +82,30 @@ GET /health  Origin: http://evil.example.com
 `history.py:26-30` 的 `DELETE /api/history/{thread_id}`：不查归属、不要凭据，`thread_id` 是入参即删。
 `agent_loader.delete_conversation()`（`:207-212`）只删 `conversations` / `display_messages` /
 `harness_traces` 三张表，**LangGraph 的 checkpoint、Store 里的记忆、沙箱内文件都不在删除范围内** ——
-即"用户点删除"与"数据真删除"目前不等价。（注：本轮 MongoDB 未启动，`list_collection_names` 取不到，
-checkpoint 残留量未能量化，实施时需先测。）
+即"用户点删除"与"数据真删除"目前不等价。
+
+已量化（2026-10-23 起 MongoDB 后实测，方法：把一个真实 thread 的文档克隆成一个
+`zz-probe2-*` 探针 thread，调用真的 `delete_conversation()`，数残留，再精确清掉探针数据；
+清理后各集合计数与基线完全一致，未触碰任何原有会话）：
+
+| 集合 | 所属库 | 删除一个会话后残留 |
+|---|---|---|
+| `conversations` / `display_messages` / `harness_traces` | `erp_agent` | 0（这三个是它管的） |
+| `checkpoints` | **`checkpointing_db`（另一个库）** | 32 条 |
+| `checkpoint_writes` | `checkpointing_db` | 67 条 |
+| `langgraph_store`（会话级情节记忆，key 内嵌 thread_id） | `erp_agent` | 1 条 |
+| 合计 | | **100 条文档 / 每个被删会话** |
+
+两点要特别记下：残留的 checkpoint 文档 `metadata` 里带 `user_id` 与 `lc_agent_name`，
+`checkpoint` 字段里是完整图状态（含消息与工具输出）—— 也就是说删掉的只是"入口"，内容还在；
+另外 `delete_conversation` 连**库**都没跨（它拿的是 `erp_agent` 的 db 句柄，checkpoint 在
+`checkpointing_db`），所以这不是"漏删一张表"，是漏删一整个库。现存 9 个会话对应
+401 条 checkpoint + 816 条 writes，量级本身就说明这块需要显式设计（保留哪一层、TTL 多久）。
 
 ### 1.5 `citations/resolve` —— 数据分级问题，而不是代码问题
 
-`citations.py:14-23` 只接受 `citation_id`，无任何身份。需要区分的是：**本项目的多租户边界在
+已定为 **B 档：需要认证，但不加 ownership 过滤**（业务记录按公共业务数据对待）。
+`citations.py:14-23` 只接受 `citation_id`，无任何身份。理由仍然是：**本项目的多租户边界在
 "会话/记忆/沙箱"这一层，ERP 主数据（供应商、物料、批次）本身是实验室共享的**（Adapter 与 mock
 数据集都不按 user_id 过滤）。所以这里不宜机械地补一个 ownership 检查。
 
@@ -96,12 +114,24 @@ checkpoint 残留量未能量化，实施时需先测。）
 `web_fetch.py:395` 只校验协议；无任何私网/回环/元数据地址拦截（全文 `grep` 无 `ipaddress`、
 无私网判定）；`:414` 是 `follow_redirects=True`，即使加了前置检查也会被跳转绕过。
 请求由**宿主机进程**发出，所以这条路径正好能重新跨过上一轮辛苦建立的回环边界：
-被提示注入的 Agent 可以从宿主机进程出发，用下载接口那种跳目录形态把 `.env` 读回来，
-或者直连 `127.0.0.1:9000/sse` 调写操作工具。威胁来源不一定是恶意用户，**恶意网页内容就够了**。
+被提示注入的 Agent 可以从宿主机进程出发，用下载接口那种跳目录形态把 `.env` 读回来
+（该通道已随 P0 关闭，见 1.1），或者直连 `127.0.0.1:9000/sse` 调写操作工具。
+威胁来源不一定是恶意用户，**恶意网页内容就够了**。
 
 一处更正（我上轮说过头了）：`_install_dependencies`（`:611-651`）实测**不会**在宿主机 pip 安装 ——
 沙箱不可用时它只记 warning 并跳过（`:646-651`）。风险仍然存在于容器内（执行攻击者指定的依赖集 =
 容器内任意代码执行，且这些文件会被回拷到宿主 skill 目录并持久化进 Store），但"污染宿主机环境"这句不成立。
+
+### 1.7 新发现：MongoDB 自己就是全网卡无鉴权监听
+
+起容器时实测 `docker ps` 与 `netstat`：项目用的是 `erp-mongodb`（`mongo:6.0`），端口映射写作
+`0.0.0.0:27017->27017/tcp`，并且 `[::]:27017` 同样处于 LISTENING。
+
+这与本轮刚关掉的两个洞同类，但后果更直接：**应用层再怎么绑回环、加 session，数据库本身仍可被
+局域网直连** —— 1.4 里那 1217 条 checkpoint（含全部对话内容与 `user_id`）就在里面，且未启用认证。
+它属于"部署边界"而不是"代码鉴权"，所以不进 P1–P4 的改动范围，但要显式决定：
+要么把映射改成 `127.0.0.1:27017:27017`（与 8000/9000 同一口径，成本 = 重建一次容器），
+要么启用 `--auth` + 账号（成本更高，`MONGODB_URI` 要带凭据）。按"本机交付"的既有决策建议前者。
 
 ---
 
@@ -289,5 +319,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 
-P1 开工前需要先起 MongoDB，补测 1.4 里那个未量化的数：删除一个 thread 之后 LangGraph
-checkpoint 与 Store 记忆的实际残留条数。本轮 MongoDB 未启动（27017 拒绝连接），该数字没取到。
+P1 需要的那个"删除不彻底"残留量**已补测完成**（2026-10-23 起了 `erp-mongodb`，方法见 1.4，
+结论：每个被删会话残留 100 条文档，且分布在另一个库 `checkpointing_db`）。
+MongoDB 现已在本机运行，供下一阶段的 session 集合与级联删除实测使用。
+新增待决项见 1.7：`27017` 目前绑全网卡且无认证，属于部署边界，建议与 8000/9000 同口径绑回环。
