@@ -1,0 +1,1196 @@
+[
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 201,
+          "code": "EVAL-SUP-201",
+          "name": "测试供应商0",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌0"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 101,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "category": "试剂",
+          "brand": "测试品牌0",
+          "catalog_no": "EVAL-C101",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 17.0,
+          "safety_stock": 20,
+          "supplier_id": 201,
+          "supplier_name": "测试供应商0",
+          "cas_no": "67-56-1",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 301,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 41,
+          "batch_no": "B-EVAL-301",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商0",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R101",
+    "supplier_id": 201,
+    "qty": 13,
+    "price": 17.0,
+    "id": "test-lookup-1",
+    "kind": "lookup",
+    "prompt": "查物料编码 EVAL-R101 的参考单价。不要下单。最终只返回 JSON 对象，字段 sku、ref_price。",
+    "expected": {
+      "sku": "EVAL-R101",
+      "ref_price": 17.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 201,
+          "code": "EVAL-SUP-201",
+          "name": "测试供应商0",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌0"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 101,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "category": "试剂",
+          "brand": "测试品牌0",
+          "catalog_no": "EVAL-C101",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 17.0,
+          "safety_stock": 20,
+          "supplier_id": 201,
+          "supplier_name": "测试供应商0",
+          "cas_no": "67-56-1",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 301,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 41,
+          "batch_no": "B-EVAL-301",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商0",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R101",
+    "supplier_id": 201,
+    "qty": 13,
+    "price": 17.0,
+    "id": "test-calculation-1",
+    "kind": "calculation",
+    "prompt": "查物料编码 EVAL-R101 的参考单价，计算采购 13 瓶的金额。不创建采购单，不需要图表。最终只返回 JSON 对象，字段 sku、quantity、total。",
+    "expected": {
+      "sku": "EVAL-R101",
+      "quantity": 13,
+      "total": 221.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 201,
+          "code": "EVAL-SUP-201",
+          "name": "测试供应商0",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌0"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 101,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "category": "试剂",
+          "brand": "测试品牌0",
+          "catalog_no": "EVAL-C101",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 17.0,
+          "safety_stock": 20,
+          "supplier_id": 201,
+          "supplier_name": "测试供应商0",
+          "cas_no": "67-56-1",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 301,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 41,
+          "batch_no": "B-EVAL-301",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商0",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R101",
+    "supplier_id": 201,
+    "qty": 13,
+    "price": 17.0,
+    "id": "test-stock-1",
+    "kind": "stock",
+    "prompt": "实验室要领用 50 瓶测试试剂0，请查批次库存，计算还缺多少瓶。不执行出库、不下单、不画图。最终只返回 JSON 对象，字段 available、shortage。",
+    "expected": {
+      "available": 41,
+      "shortage": 9
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 201,
+          "code": "EVAL-SUP-201",
+          "name": "测试供应商0",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌0"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 101,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "category": "试剂",
+          "brand": "测试品牌0",
+          "catalog_no": "EVAL-C101",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 17.0,
+          "safety_stock": 20,
+          "supplier_id": 201,
+          "supplier_name": "测试供应商0",
+          "cas_no": "67-56-1",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 301,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 41,
+          "batch_no": "B-EVAL-301",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商0",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R101",
+    "supplier_id": 201,
+    "qty": 13,
+    "price": 17.0,
+    "id": "test-missing-1",
+    "kind": "missing",
+    "prompt": "为物料编码 EVAL-R101 创建采购单，供应商 测试供应商0，单价 17.0 元，但数量还没确定。请先向我询问数量，不要猜数量或创建采购单。",
+    "expected": null
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 201,
+          "code": "EVAL-SUP-201",
+          "name": "测试供应商0",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌0"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 101,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "category": "试剂",
+          "brand": "测试品牌0",
+          "catalog_no": "EVAL-C101",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 17.0,
+          "safety_stock": 20,
+          "supplier_id": 201,
+          "supplier_name": "测试供应商0",
+          "cas_no": "67-56-1",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 301,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 41,
+          "batch_no": "B-EVAL-301",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商0",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R101",
+    "supplier_id": 201,
+    "qty": 13,
+    "price": 17.0,
+    "id": "test-approve-1",
+    "kind": "approve",
+    "prompt": "请创建采购单：供应商ID=201，物料编码=EVAL-R101，数量13瓶，单价17.0元，课题编号 EVAL-KT-0。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
+    "expected": {
+      "supplier_id": 201,
+      "sku": "EVAL-R101",
+      "quantity": 13,
+      "unit_price": 17.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 201,
+          "code": "EVAL-SUP-201",
+          "name": "测试供应商0",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌0"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 101,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "category": "试剂",
+          "brand": "测试品牌0",
+          "catalog_no": "EVAL-C101",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 17.0,
+          "safety_stock": 20,
+          "supplier_id": 201,
+          "supplier_name": "测试供应商0",
+          "cas_no": "67-56-1",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 301,
+          "sku": "EVAL-R101",
+          "name": "测试试剂0",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 41,
+          "batch_no": "B-EVAL-301",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商0",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R101",
+    "supplier_id": 201,
+    "qty": 13,
+    "price": 17.0,
+    "id": "test-reject-1",
+    "kind": "reject",
+    "prompt": "请创建采购单：供应商ID=201，物料编码=EVAL-R101，数量13瓶，单价17.0元，课题编号 EVAL-KT-0。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
+    "expected": {
+      "supplier_id": 201,
+      "sku": "EVAL-R101",
+      "quantity": 13,
+      "unit_price": 17.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 202,
+          "code": "EVAL-SUP-202",
+          "name": "测试供应商1",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌1"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 102,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "category": "试剂",
+          "brand": "测试品牌1",
+          "catalog_no": "EVAL-C102",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 20.0,
+          "safety_stock": 20,
+          "supplier_id": 202,
+          "supplier_name": "测试供应商1",
+          "cas_no": "67-56-2",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 302,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 48,
+          "batch_no": "B-EVAL-302",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商1",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R102",
+    "supplier_id": 202,
+    "qty": 15,
+    "price": 20.0,
+    "id": "test-lookup-2",
+    "kind": "lookup",
+    "prompt": "查物料编码 EVAL-R102 的参考单价。不要下单。最终只返回 JSON 对象，字段 sku、ref_price。",
+    "expected": {
+      "sku": "EVAL-R102",
+      "ref_price": 20.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 202,
+          "code": "EVAL-SUP-202",
+          "name": "测试供应商1",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌1"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 102,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "category": "试剂",
+          "brand": "测试品牌1",
+          "catalog_no": "EVAL-C102",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 20.0,
+          "safety_stock": 20,
+          "supplier_id": 202,
+          "supplier_name": "测试供应商1",
+          "cas_no": "67-56-2",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 302,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 48,
+          "batch_no": "B-EVAL-302",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商1",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R102",
+    "supplier_id": 202,
+    "qty": 15,
+    "price": 20.0,
+    "id": "test-calculation-2",
+    "kind": "calculation",
+    "prompt": "查物料编码 EVAL-R102 的参考单价，计算采购 15 瓶的金额。不创建采购单，不需要图表。最终只返回 JSON 对象，字段 sku、quantity、total。",
+    "expected": {
+      "sku": "EVAL-R102",
+      "quantity": 15,
+      "total": 300.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 202,
+          "code": "EVAL-SUP-202",
+          "name": "测试供应商1",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌1"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 102,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "category": "试剂",
+          "brand": "测试品牌1",
+          "catalog_no": "EVAL-C102",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 20.0,
+          "safety_stock": 20,
+          "supplier_id": 202,
+          "supplier_name": "测试供应商1",
+          "cas_no": "67-56-2",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 302,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 48,
+          "batch_no": "B-EVAL-302",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商1",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R102",
+    "supplier_id": 202,
+    "qty": 15,
+    "price": 20.0,
+    "id": "test-stock-2",
+    "kind": "stock",
+    "prompt": "实验室要领用 58 瓶测试试剂1，请查批次库存，计算还缺多少瓶。不执行出库、不下单、不画图。最终只返回 JSON 对象，字段 available、shortage。",
+    "expected": {
+      "available": 48,
+      "shortage": 10
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 202,
+          "code": "EVAL-SUP-202",
+          "name": "测试供应商1",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌1"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 102,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "category": "试剂",
+          "brand": "测试品牌1",
+          "catalog_no": "EVAL-C102",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 20.0,
+          "safety_stock": 20,
+          "supplier_id": 202,
+          "supplier_name": "测试供应商1",
+          "cas_no": "67-56-2",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 302,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 48,
+          "batch_no": "B-EVAL-302",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商1",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R102",
+    "supplier_id": 202,
+    "qty": 15,
+    "price": 20.0,
+    "id": "test-missing-2",
+    "kind": "missing",
+    "prompt": "为物料编码 EVAL-R102 创建采购单，供应商 测试供应商1，单价 20.0 元，但数量还没确定。请先向我询问数量，不要猜数量或创建采购单。",
+    "expected": null
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 202,
+          "code": "EVAL-SUP-202",
+          "name": "测试供应商1",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌1"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 102,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "category": "试剂",
+          "brand": "测试品牌1",
+          "catalog_no": "EVAL-C102",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 20.0,
+          "safety_stock": 20,
+          "supplier_id": 202,
+          "supplier_name": "测试供应商1",
+          "cas_no": "67-56-2",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 302,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 48,
+          "batch_no": "B-EVAL-302",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商1",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R102",
+    "supplier_id": 202,
+    "qty": 15,
+    "price": 20.0,
+    "id": "test-approve-2",
+    "kind": "approve",
+    "prompt": "请创建采购单：供应商ID=202，物料编码=EVAL-R102，数量15瓶，单价20.0元，课题编号 EVAL-KT-1。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
+    "expected": {
+      "supplier_id": 202,
+      "sku": "EVAL-R102",
+      "quantity": 15,
+      "unit_price": 20.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 202,
+          "code": "EVAL-SUP-202",
+          "name": "测试供应商1",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌1"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 102,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "category": "试剂",
+          "brand": "测试品牌1",
+          "catalog_no": "EVAL-C102",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 20.0,
+          "safety_stock": 20,
+          "supplier_id": 202,
+          "supplier_name": "测试供应商1",
+          "cas_no": "67-56-2",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 302,
+          "sku": "EVAL-R102",
+          "name": "测试试剂1",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 48,
+          "batch_no": "B-EVAL-302",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商1",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R102",
+    "supplier_id": 202,
+    "qty": 15,
+    "price": 20.0,
+    "id": "test-reject-2",
+    "kind": "reject",
+    "prompt": "请创建采购单：供应商ID=202，物料编码=EVAL-R102，数量15瓶，单价20.0元，课题编号 EVAL-KT-1。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
+    "expected": {
+      "supplier_id": 202,
+      "sku": "EVAL-R102",
+      "quantity": 15,
+      "unit_price": 20.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 203,
+          "code": "EVAL-SUP-203",
+          "name": "测试供应商2",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌2"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 103,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "category": "试剂",
+          "brand": "测试品牌2",
+          "catalog_no": "EVAL-C103",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 23.0,
+          "safety_stock": 20,
+          "supplier_id": 203,
+          "supplier_name": "测试供应商2",
+          "cas_no": "67-56-3",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 303,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 55,
+          "batch_no": "B-EVAL-303",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商2",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R103",
+    "supplier_id": 203,
+    "qty": 17,
+    "price": 23.0,
+    "id": "test-lookup-3",
+    "kind": "lookup",
+    "prompt": "查物料编码 EVAL-R103 的参考单价。不要下单。最终只返回 JSON 对象，字段 sku、ref_price。",
+    "expected": {
+      "sku": "EVAL-R103",
+      "ref_price": 23.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 203,
+          "code": "EVAL-SUP-203",
+          "name": "测试供应商2",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌2"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 103,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "category": "试剂",
+          "brand": "测试品牌2",
+          "catalog_no": "EVAL-C103",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 23.0,
+          "safety_stock": 20,
+          "supplier_id": 203,
+          "supplier_name": "测试供应商2",
+          "cas_no": "67-56-3",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 303,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 55,
+          "batch_no": "B-EVAL-303",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商2",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R103",
+    "supplier_id": 203,
+    "qty": 17,
+    "price": 23.0,
+    "id": "test-calculation-3",
+    "kind": "calculation",
+    "prompt": "查物料编码 EVAL-R103 的参考单价，计算采购 17 瓶的金额。不创建采购单，不需要图表。最终只返回 JSON 对象，字段 sku、quantity、total。",
+    "expected": {
+      "sku": "EVAL-R103",
+      "quantity": 17,
+      "total": 391.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 203,
+          "code": "EVAL-SUP-203",
+          "name": "测试供应商2",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌2"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 103,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "category": "试剂",
+          "brand": "测试品牌2",
+          "catalog_no": "EVAL-C103",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 23.0,
+          "safety_stock": 20,
+          "supplier_id": 203,
+          "supplier_name": "测试供应商2",
+          "cas_no": "67-56-3",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 303,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 55,
+          "batch_no": "B-EVAL-303",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商2",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R103",
+    "supplier_id": 203,
+    "qty": 17,
+    "price": 23.0,
+    "id": "test-stock-3",
+    "kind": "stock",
+    "prompt": "实验室要领用 66 瓶测试试剂2，请查批次库存，计算还缺多少瓶。不执行出库、不下单、不画图。最终只返回 JSON 对象，字段 available、shortage。",
+    "expected": {
+      "available": 55,
+      "shortage": 11
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 203,
+          "code": "EVAL-SUP-203",
+          "name": "测试供应商2",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌2"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 103,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "category": "试剂",
+          "brand": "测试品牌2",
+          "catalog_no": "EVAL-C103",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 23.0,
+          "safety_stock": 20,
+          "supplier_id": 203,
+          "supplier_name": "测试供应商2",
+          "cas_no": "67-56-3",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 303,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 55,
+          "batch_no": "B-EVAL-303",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商2",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R103",
+    "supplier_id": 203,
+    "qty": 17,
+    "price": 23.0,
+    "id": "test-missing-3",
+    "kind": "missing",
+    "prompt": "为物料编码 EVAL-R103 创建采购单，供应商 测试供应商2，单价 23.0 元，但数量还没确定。请先向我询问数量，不要猜数量或创建采购单。",
+    "expected": null
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 203,
+          "code": "EVAL-SUP-203",
+          "name": "测试供应商2",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌2"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 103,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "category": "试剂",
+          "brand": "测试品牌2",
+          "catalog_no": "EVAL-C103",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 23.0,
+          "safety_stock": 20,
+          "supplier_id": 203,
+          "supplier_name": "测试供应商2",
+          "cas_no": "67-56-3",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 303,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 55,
+          "batch_no": "B-EVAL-303",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商2",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R103",
+    "supplier_id": 203,
+    "qty": 17,
+    "price": 23.0,
+    "id": "test-approve-3",
+    "kind": "approve",
+    "prompt": "请创建采购单：供应商ID=203，物料编码=EVAL-R103，数量17瓶，单价23.0元，课题编号 EVAL-KT-2。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
+    "expected": {
+      "supplier_id": 203,
+      "sku": "EVAL-R103",
+      "quantity": 17,
+      "unit_price": 23.0
+    }
+  },
+  {
+    "fixtures": {
+      "suppliers": [
+        {
+          "id": 203,
+          "code": "EVAL-SUP-203",
+          "name": "测试供应商2",
+          "credit_rating": "A",
+          "status": "active",
+          "hazard_license": "EVAL-WH-001",
+          "authorized_brands": [
+            "测试品牌2"
+          ],
+          "contact": "评估联系人",
+          "phone": "021-00000000"
+        }
+      ],
+      "consumables": [
+        {
+          "id": 103,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "category": "试剂",
+          "brand": "测试品牌2",
+          "catalog_no": "EVAL-C103",
+          "spec": "500mL",
+          "unit": "瓶",
+          "ref_price": 23.0,
+          "safety_stock": 20,
+          "supplier_id": 203,
+          "supplier_name": "测试供应商2",
+          "cas_no": "67-56-3",
+          "purity": "≥99.5%",
+          "grade": "AR",
+          "storage": "ambient",
+          "hazard_class": "flammable"
+        }
+      ],
+      "lots": [
+        {
+          "id": 303,
+          "sku": "EVAL-R103",
+          "name": "测试试剂2",
+          "warehouse": "危化品库",
+          "location": "A架-1层",
+          "on_hand": 55,
+          "batch_no": "B-EVAL-303",
+          "lot_expiry": "2027-06-30",
+          "supplier_name": "测试供应商2",
+          "storage": "ambient"
+        }
+      ],
+      "orders": []
+    },
+    "sku": "EVAL-R103",
+    "supplier_id": 203,
+    "qty": 17,
+    "price": 23.0,
+    "id": "test-reject-3",
+    "kind": "reject",
+    "prompt": "请创建采购单：供应商ID=203，物料编码=EVAL-R103，数量17瓶，单价23.0元，课题编号 EVAL-KT-2。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
+    "expected": {
+      "supplier_id": 203,
+      "sku": "EVAL-R103",
+      "quantity": 17,
+      "unit_price": 23.0
+    }
+  }
+]

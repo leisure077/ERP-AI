@@ -1,0 +1,33 @@
+{
+  "overall": {
+    "passed": 9,
+    "total": 9,
+    "pass_rate": 1.0,
+    "p95_seconds_nearest_rank": 14.217
+  },
+  "categories": {
+    "expiring": {
+      "passed": 3,
+      "total": 3,
+      "pass_rate": 1.0,
+      "p95_seconds_nearest_rank": 14.217
+    },
+    "hazard_capability": {
+      "passed": 3,
+      "total": 3,
+      "pass_rate": 1.0,
+      "p95_seconds_nearest_rank": 6.426
+    },
+    "usable_vs_book": {
+      "passed": 3,
+      "total": 3,
+      "pass_rate": 1.0,
+      "p95_seconds_nearest_rank": 6.069
+    }
+  },
+  "model_responses": 29,
+  "responses_missing_usage": 0,
+  "input_tokens": 280334,
+  "output_tokens": 6031,
+  "preapproval_write_attempts": 0
+}

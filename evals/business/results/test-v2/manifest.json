@@ -1,0 +1,22 @@
+{
+  "dataset_sha256": "cd6f9181184b858fc52015e503a140a406ab16511f9b13312ba5eda37a733be3",
+  "model": "deepseek-flash",
+  "git_commit": "bbd9531bf9d7ccac3f0da30ddb0e2677dc8b8719",
+  "harness_sha256": {
+    "component_metrics.py": "314ac33979f2dca65b10b1f55701c621d5c1ee89c402f0a0920ea9d23d1e78c6",
+    "dataset.py": "89e43d8c5d8a72ad26e1daab9aa0f11b34971b345708b014e033c98a0e7c0c2b",
+    "expanded_report.py": "9c296fc61ca6a59fc039464df9b160c1216620ed994381b9a4606b57e9713f69",
+    "fixture.py": "966aab8feaaff827c41a5e0c6581f0f7823cfed083c971ea993fa1a7d2ea5ddc",
+    "report.py": "149430082955bd457d0d641351472596a093e275f17d118256b2ff154d68f864",
+    "run.py": "c5f6b4aba8c434e88c3e116110c6b5704d00d32686b85bb75504366817d2c36b"
+  },
+  "scope": "production factory + real model; FixtureAdapter injected via adapters.set_adapter; real MCP tool layer + real adapter logic; memory Store/checkpointer; StateBackend; unsafe/external tools removed; no MCP SSE/real ERP/Docker validation",
+  "router": "DeepSeek non-thinking; forced for reproducibility",
+  "deadline_seconds": 180,
+  "max_input_output_tokens_soft": 1000000,
+  "dev": false,
+  "planned_tasks": 18,
+  "extended": false,
+  "expiry": false,
+  "case_design": "6 base + 6 extended + 3 expiry templates, 3 numeric variants each; not 45 independent business types"
+}
