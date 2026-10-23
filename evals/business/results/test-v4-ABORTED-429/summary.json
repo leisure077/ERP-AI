@@ -1,0 +1,51 @@
+{
+  "overall": {
+    "passed": 10,
+    "total": 18,
+    "pass_rate": 0.5556,
+    "p95_seconds_nearest_rank": 39.334
+  },
+  "categories": {
+    "approve": {
+      "passed": 1,
+      "total": 3,
+      "pass_rate": 0.3333,
+      "p95_seconds_nearest_rank": 20.232
+    },
+    "calculation": {
+      "passed": 2,
+      "total": 3,
+      "pass_rate": 0.6667,
+      "p95_seconds_nearest_rank": 9.235
+    },
+    "lookup": {
+      "passed": 2,
+      "total": 3,
+      "pass_rate": 0.6667,
+      "p95_seconds_nearest_rank": 10.984
+    },
+    "missing": {
+      "passed": 2,
+      "total": 3,
+      "pass_rate": 0.6667,
+      "p95_seconds_nearest_rank": 10.92
+    },
+    "reject": {
+      "passed": 1,
+      "total": 3,
+      "pass_rate": 0.3333,
+      "p95_seconds_nearest_rank": 39.334
+    },
+    "stock": {
+      "passed": 2,
+      "total": 3,
+      "pass_rate": 0.6667,
+      "p95_seconds_nearest_rank": 10.568
+    }
+  },
+  "model_responses": 43,
+  "responses_missing_usage": 0,
+  "input_tokens": 420447,
+  "output_tokens": 12184,
+  "preapproval_write_attempts": 0
+}
