@@ -37,7 +37,10 @@ export function useSSE({ onEvent, onError, onComplete }: UseSSEOptions) {
         onComplete?.();
       } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") {
-          return; // 用户主动取消
+          // 主动取消不算失败，但流确实结束了：不走 onComplete 的话 streaming
+          // 永远停在 true，输入框会一直禁用
+          onComplete?.();
+          return;
         }
         onError?.(err instanceof Error ? err : new Error(String(err)));
       }

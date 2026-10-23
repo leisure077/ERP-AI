@@ -9,6 +9,7 @@ import ThinkingIndicator from "./ThinkingIndicator";
 import TodoListPanel from "./TodoListPanel";
 import HarnessPhaseBar from "./HarnessPhaseBar";
 import ToolCallToggle from "@/components/common/ToolCallToggle";
+import ErrorBanner from "@/components/common/ErrorBanner";
 import InterruptBanner from "@/components/interrupt/InterruptBanner";
 
 interface Props {
@@ -17,6 +18,7 @@ interface Props {
   thinking: boolean;
   interrupted: boolean;
   interruptData: InterruptData | null;
+  error: string | null;
   todoItems: TodoItem[];
   todoVisible: boolean;
   pendingQueue: string[];
@@ -26,6 +28,7 @@ interface Props {
   onSupplement: (text: string) => void;
   onApprove: () => void;
   onReject: () => void;
+  onDismissError: () => void;
 }
 
 export default function ChatArea({
@@ -34,6 +37,7 @@ export default function ChatArea({
   thinking,
   interrupted,
   interruptData,
+  error,
   todoItems,
   todoVisible,
   pendingQueue,
@@ -43,6 +47,7 @@ export default function ChatArea({
   onSupplement,
   onApprove,
   onReject,
+  onDismissError,
 }: Props) {
   const [showToolCalls, setShowToolCalls] = useState(true);
   const hasMessages = messages.length > 0;
@@ -78,6 +83,10 @@ export default function ChatArea({
 
       {/* 深度思考动画 */}
       {thinking && <ThinkingIndicator visible={thinking} />}
+
+      {/* 失败提示：必须在中断区之前，审批恢复失败时中断卡片已被撤下，
+          没有这一条用户只会看到聊天静默停止 */}
+      {error && <ErrorBanner message={error} onDismiss={onDismissError} />}
 
       {/* 中断交互区 */}
       {interrupted && interruptData && (

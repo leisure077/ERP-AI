@@ -211,6 +211,11 @@ export function useChat() {
     onError: (err) => {
       setError(err.message);
       setStreaming(false);
+      // 流断掉时这些瞬时态不会自己收敛：不处理的话，错误提示会挂在
+      // "深度思考中"和某个执行阶段标签下面，看起来像还在跑而不是失败了
+      setThinking(false);
+      setPhase("idle");
+      setPhaseLabel("");
     },
     onComplete: () => {
       setStreaming(false);
@@ -276,6 +281,7 @@ export function useChat() {
     (resumeData: Record<string, unknown>) => {
       setInterrupted(false);
       setInterruptData(null);
+      setError(null);
       setStreaming(true);
       resetAssistantState();
 
@@ -317,6 +323,8 @@ export function useChat() {
     [abort, resetAssistantState]
   );
 
+  const dismissError = useCallback(() => setError(null), []);
+
   return {
     messages,
     streaming,
@@ -325,6 +333,7 @@ export function useChat() {
     interruptData,
     threadId,
     error,
+    dismissError,
     todoItems,
     todoVisible,
     pendingQueue,

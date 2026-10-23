@@ -110,6 +110,7 @@ export default function Home() {
         thinking={chat.thinking}
         interrupted={chat.interrupted}
         interruptData={chat.interruptData}
+        error={chat.error}
         todoItems={chat.todoItems}
         todoVisible={chat.todoVisible}
         pendingQueue={chat.pendingQueue}
@@ -119,6 +120,7 @@ export default function Home() {
         onSupplement={handleSupplement}
         onApprove={handleApprove}
         onReject={handleReject}
+        onDismissError={chat.dismissError}
       />
     </div>
   );
