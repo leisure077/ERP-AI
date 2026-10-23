@@ -39,7 +39,11 @@ class ChatRequest(BaseModel):
 
 class ResumeRequest(BaseModel):
     """中断恢复请求模型"""
-    resume: dict = Field(..., description="恢复数据，格式取决于中断类型")
+
+    # 字段名必须与前端 ResumeRequest 一致（frontend/src/lib/types.ts）。
+    # 曾写作 resume：审批/驳回的 body 里没有这个键，FastAPI 每次回 422，
+    # 而评测都在进程内直接 Command(resume=...)，没有一个测试会因此变红。
+    resume_data: dict = Field(..., description="恢复数据，格式取决于中断类型")
 
 
 class SSEEvent(BaseModel):

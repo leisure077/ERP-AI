@@ -440,7 +440,7 @@ async def chat_resume(thread_id: str, request: ResumeRequest):
             message="",
             thread_id=thread_id,
             user_id=user_id,
-            resume_data=request.resume,
+            resume_data=request.resume_data,
         ),
         media_type="text/event-stream",
         headers={
