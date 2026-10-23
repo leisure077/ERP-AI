@@ -30,6 +30,7 @@ export default function CitationFootnotes({
 }: Props) {
   const [expanded, setExpanded] = useState(false);
 
+
   // 老消息（citations 为空）与无引用回答：完全不渲染，不留空容器
   if (citations.length === 0 && invalid.length === 0 && verified) return null;
 

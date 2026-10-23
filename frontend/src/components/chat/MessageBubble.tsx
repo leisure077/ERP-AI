@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, useCallback, useMemo, useState } from "react";
+import { Children, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { Components } from "react-markdown";
 import { Bot, User } from "lucide-react";
 import { ChatMessage, Citation } from "@/lib/types";
@@ -49,19 +49,43 @@ export default function MessageBubble({
 
   const hasMarkers = message.content.includes("[cite:");
 
-  const handleSelect = useCallback(
+  /**
+   * 把读者带到脚注行并高亮 2 秒。
+   * 只做"定位"，不打开抽屉——脚注行自己点自己时不该弹窗，那会打断阅读。
+   *
+   * 定时器必须自己持有并清掉：否则连点两次同一个序号时，上一次的定时器会在
+   * 2 秒后把这一次的高亮清掉，表现为"点了没反应"（序号相同时旧写法尤其明显）。
+   */
+  const highlightTimer = useRef<number | null>(null);
+  const locate = useCallback(
     (index: number) => {
       setActiveIndex(index);
+      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+      highlightTimer.current = window.setTimeout(() => {
+        setActiveIndex(null);
+        highlightTimer.current = null;
+      }, 2000);
       const el = document.getElementById(`cite-${message.id}-${index}`);
       el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      // 高亮 2 秒后自动消失，避免长期占用视觉焦点
-      window.setTimeout(() => {
-        setActiveIndex((current) => (current === index ? null : current));
-      }, 2000);
-      // 打开详情抽屉：这里才发起实时请求，脚注区始终只用快照
+    },
+    [message.id]
+  );
+
+  // 卸载时清掉定时器，避免对已卸载组件 setState
+  useEffect(
+    () => () => {
+      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+    },
+    []
+  );
+
+  /** 正文上标点击：定位 + 打开详情抽屉（详情请求只在这里发）。 */
+  const handleSelect = useCallback(
+    (index: number) => {
+      locate(index);
       setSelected(byIndex.get(index) ?? null);
     },
-    [message.id, byIndex]
+    [locate, byIndex]
   );
 
   /**
@@ -167,7 +191,7 @@ export default function MessageBubble({
             verified={verified}
             activeIndex={activeIndex}
             messageId={message.id}
-            onSelect={handleSelect}
+            onSelect={locate}
           />
         )}
 

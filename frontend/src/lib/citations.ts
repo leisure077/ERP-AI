@@ -83,6 +83,20 @@ export function stripCitationMarkers(text: string): string {
   return withoutComplete.replace(/\[cite:[^\]]*$/i, "");
 }
 
+/**
+ * 一条标记的纯文本形态，例如 `[4,2]` / `[?]` / `[1,?]`。
+ *
+ * 为什么单独抽出来：标记在界面上是由多个可点按钮拼出来的，
+ * 视觉上看起来是一串 "[4][2]"。学术脚注的写法是 "[4,2]"——数字在**同一个**
+ * 方括号里、逗号分隔。这个格式必须可断言，否则下次改样式很容易退回旧写法。
+ * 同时它也用作 <sup> 的 aria-label：屏幕阅读器不该念成一堆独立按钮。
+ */
+export function markerText(indexes: number[], unknownCount: number): string {
+  const parts: string[] = indexes.map((n) => String(n));
+  for (let i = 0; i < unknownCount; i += 1) parts.push("?");
+  return parts.length === 0 ? "" : `[${parts.join(",")}]`;
+}
+
 /** 判断是否混用了推演与实盘数据（用于脚注区顶部的警告）。 */
 export function hasMixedProvenance(citations: Citation[]): boolean {
   let seenLive = false;

@@ -329,5 +329,102 @@ export function citationFixtureMessages(): ChatMessage[] {
       content: "这是迁移前的一条回答，没有引用字段，应当正常显示且不出脚注区。",
       timestamp: BASE_TS + 13000,
     },
+    {
+      // D3：竖线语法 + 表格单元格里的引用。
+      // 注意：项目没有装 remark-gfm，react-markdown 不会把这段渲染成 <table>，
+      // 而是当普通段落。所以这里验的是"结构不被破坏 + 引用仍然替换"，
+      // MessageBubble 里注册的 td / th 分支目前没有渲染路径（见清单记录）。
+      id: "fx-a9",
+      role: "assistant",
+      content: [
+        "采购单摘要：",
+        "",
+        "| 项目 | 内容 |",
+        "| --- | --- |",
+        "| 供应商 | 百灵威 [cite: item:R0123] |",
+        "| 数量 | 12 瓶 |",
+      ].join("\n"),
+      timestamp: BASE_TS + 14000,
+      citationVerified: true,
+      citations: [
+        {
+          index: 1,
+          id: "item:R0123",
+          kind: "record",
+          label: "甲醇 500mL · 色谱纯 · 百灵威 · ¥50.40/瓶",
+          as_of: AS_OF,
+          what_if: false,
+          target: { sku: "R0123" },
+        },
+      ],
+    },
+    {
+      // E4：citation_verified = false（会话上下文被重置，无法回查校验）。
+      // 期望：[?] 的 tooltip 换成"未能校验"那套话术，脚注区顶部出现琥珀色提示。
+      id: "fx-a10",
+      role: "assistant",
+      content:
+        "上下文重置后这条引用没法回查验证了 [cite: item:R0123]，另一条更是查不到 [cite: item:R9998]。",
+      timestamp: BASE_TS + 15000,
+      citationVerified: false,
+      citations: [
+        {
+          index: 1,
+          id: "item:R0123",
+          kind: "record",
+          label: "甲醇 500mL · 色谱纯 · 百灵威 · ¥50.40/瓶",
+          as_of: AS_OF,
+          what_if: false,
+          target: { sku: "R0123" },
+        },
+      ],
+      invalidCitations: [
+        {
+          id: "item:R9998",
+          reason: "unknown",
+          message: "该引用未在本次会话的工具结果中出现",
+        },
+      ],
+    },
+    {
+      // I1：超长 label（约 130 字），验证不撑破气泡。
+      id: "fx-a11",
+      role: "assistant",
+      content: "这条引用带一个特别长的描述 [cite: lot:R0103/B202610010002]，看会不会把气泡撑开。",
+      timestamp: BASE_TS + 16000,
+      citationVerified: true,
+      citations: [
+        {
+          index: 1,
+          id: "lot:R0103/B202610010002",
+          kind: "record",
+          label:
+            "甲醇 500mL 批号 B202610010002 · 色谱纯 ≥99.9% · 百灵威 · 危化品库-B架-2层 · 到货 2026-08-12 · 有效期至 2027-08-12 · 开瓶 2026-09-01 · 开瓶有效期 2026-10-01 · 剩余 315 天 · 状态正常 · 账面 12 瓶 · 可用 12 瓶",
+          as_of: AS_OF,
+          what_if: false,
+          target: { sku: "R0103", batch_no: "B202610010002" },
+        },
+      ],
+    },
+    {
+      // I2：22 条脚注，验证默认折叠为「展开其余 16 条」、展开后不挤爆正文。
+      id: "fx-a12",
+      role: "assistant",
+      content: "这次一口气查了 22 个批次 [cite: lot:R0103/B202610000001]，先看折叠效果。",
+      timestamp: BASE_TS + 17000,
+      citationVerified: true,
+      citations: Array.from({ length: 22 }, (_, i) => {
+        const n = i + 1;
+        return {
+          index: n,
+          id: `lot:R0103/B20261000${String(n).padStart(2, "0")}`,
+          kind: "record" as const,
+          label: `甲醇 500mL 批号 B20261000${String(n).padStart(2, "0")} · 账面 ${n} · 正常`,
+          as_of: AS_OF,
+          what_if: false,
+          target: { sku: "R0103", batch_no: `B20261000${String(n).padStart(2, "0")}` },
+        };
+      }),
+    },
   ];
 }

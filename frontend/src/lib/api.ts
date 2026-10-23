@@ -5,7 +5,15 @@ import {
   CitationResolveResult,
 } from "./types";
 
-const BASE_URL = "http://localhost:8000/api";
+// 默认走同源 `/api`，由 next.config.ts 的 rewrite 转发到后端。
+//
+// 为什么不再写死 http://localhost:8000：
+// Chrome 解析 localhost 时可能优先走 IPv6（::1），而后端通常只监听 IPv4，
+// 于是 fetch 直接 ECONNREFUSED。前端只能把它归进"连不上服务"分支，
+// 表现和"后端真的挂了"一模一样——排查时极容易被误导。
+// 同源请求 + 服务端 rewrite（目标显式写 127.0.0.1）可以彻底避开地址族差异，
+// 顺带也不需要 CORS。需要连远端时用 NEXT_PUBLIC_API_BASE 覆盖。
+const BASE_URL = process.env.NEXT_PUBLIC_API_BASE ?? "/api";
 
 // ===== 对话 API =====
 export async function streamChat(

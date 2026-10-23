@@ -48,3 +48,6 @@ src/download/
 .idea/
 .DS_Store
 Thumbs.db
+
+# ============ 本地临时产物（截图、编译中间物） ============
+.tmp/
