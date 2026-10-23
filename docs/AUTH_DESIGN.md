@@ -1,0 +1,293 @@
+# 鉴权与越权防护设计稿
+
+日期：2026-10-23 · 范围：`/api/history` IDOR 与未认证删除、`/api/citations`、`/api/download` 路径穿越、
+`web_fetch` / `install_skill` SSRF、CORS。
+本稿只做取证与方案选择，所有数字来自本轮实测。
+**决策已确认（第 5 节），P0 已实施（第 6 节）**；其余阶段待动代码。
+文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
+`src/test/test_download_traversal.py` 里，文档只写结论与成因。
+
+---
+
+## 0. 一个根因，两处表现
+
+本轮取证得到的最重要结论不是"少了几个检查"，而是：**这套系统没有服务端身份概念，所有身份都是客户端自己声明的。**
+
+- `frontend/src/lib/api.ts:92` 写死 `const USER_ID = "user-001"`，随请求体发送；
+- `chat.py:402-409` 拿到 `request.user_id` 后与库里归属比对 —— 比的是"客户端自称是谁"，攻击者把
+  `user_id` 改成归属者即可，判断形同虚设；
+- 任何没有 cookie / token 概念的调用方（curl、脚本、被提示注入的工具）都能自由声明身份。
+
+在这个前提下，"已经存在的检查"和"完全没检查"的实际差距很小。这决定了实施顺序必须是
+**先建立服务端身份（authentication），再谈归属校验（authorization）**；反过来只会得到更多
+形同虚设的 if 语句。
+
+第二个反复出现的模式：**校验机制已经有了，调用点没用**。两处证据：
+
+| 能力 | 已有机制 | 未使用它的调用点 |
+|---|---|---|
+| 会话归属 | `agent_loader.get_conversation_user_id()`（`agent_loader.py:201-205`） | `history.py` 的三个路由一次都没调用 |
+| 请求级用户上下文 | `runtime_context.bind_runtime()`、`sandbox_holder.get_sandbox()`/`bind_sandbox()`（`chat.py:116-117` 已在用） | `download_sandbox_file.py:27-47` 自己扫容器，返回**任意** `erp-sandbox-*` |
+
+好消息：这两处都不需要新建机制，只需要接线。
+
+---
+
+## 1. 实测现状（先给数字，再给方案）
+
+### 1.1 `GET /api/download/{filename}` —— 任意文件读取，已确认 → **已修（`1a449a9`）**
+
+Starlette 的路径参数用 `[^/]+` 匹配，所以"编码后的正斜杠"这一类在路由层就被挡掉（404）；
+但**编码后的反斜杠**不是 `/`，能通过路由，进入 `DOWNLOAD_DIR / filename`（`web_main.py:101`），
+在 Windows 上被当作路径分隔符解析。为避免这份文档变成可用的攻击脚本，下面只写结论与取证方式，
+不写请求串（具体形态在 `src/test/test_download_traversal.py` 里以仓库内 canary 为靶子固定下来）：
+
+| 取证动作 | 结果 |
+|---|---|
+| 请求一个不存在的正常文件名 | 404（说明路由与存在性判断本身工作正常） |
+| 用"跳一级 + 反斜杠"形态取项目源码文件 | **200 —— 读到源码** |
+| 用同样形态取项目根的 `.env` | **200，字节数与本机 `.env` 完全一致**，即 DeepSeek API Key 可被明文取走（取证时未打印内容） |
+| 用同样形态跳出项目根，取 `%TEMP%` 下预先放置的标记文件 | **200，标记原文回读** —— 不受项目目录限制 |
+
+`src/download/` 目前是空的（0 个文件），所以这不是"已共享文件被越权访问"，而是**无鉴权的任意文件读**。
+另外 `download_sandbox_file.py:105/134` 用 `DOWNLOAD_DIR / filename` 写文件，`filename` 同样未净化，
+配合 `:129` 的本地回退（`Path(remote_path)` 直接读宿主机任意文件再 copy 进 download 目录），
+构成"先把宿主机任意文件放进下载目录，再取走"的完整链路。
+
+> 与上一轮的因果关系：绑 127.0.0.1 已经把这条路径的攻击面从"同网段"收窄到"本机"，
+> 但它**仍然是本机可读任意文件 + 泄露 API Key**。这一条属于"改绑不解决"清单。
+
+### 1.2 CORS —— 实测已经在回声任意 Origin 并带 credentials → **已修（`1a449a9`）**
+
+```
+GET /health  Origin: http://evil.example.com
+  access-control-allow-origin: http://evil.example.com
+  access-control-allow-credentials: true
+```
+
+`web_main.py:80-86` 是 `allow_origins=["*"]` + `allow_credentials=True`。Starlette 在这种组合下会把
+请求的 Origin 原样回声 —— 正是规范禁止的组合。今天因为它还没有 cookie，"带凭据"暂时带不出什么；
+**一旦本稿第 2 节引入 session cookie，这一行就立刻变成"任意网站可带着用户凭据打本机 API"。**
+所以 CORS 不是收尾美化项，它是 session 方案的**前置条件**。
+
+### 1.3 OpenAPI 层面：11 个路由，0 个安全要求
+
+实测 `app.openapi()`：顶层 `security` 无、`components.securitySchemes` 无，11 条路由声明的响应码
+全部只有 `['200','422']` —— 没有任何一条路由在契约层面考虑过 401/403。除 `/health`、`/` 之外，
+`/api/chat/{thread_id}/history`、`/api/chat/{thread_id}/state` 同样无归属校验
+（`chat.py:455-474` 只用 `get_conversation_user_id()` 挑会话，从不拒绝请求者）。
+
+### 1.4 未认证删除 + 删除不彻底
+
+`history.py:26-30` 的 `DELETE /api/history/{thread_id}`：不查归属、不要凭据，`thread_id` 是入参即删。
+`agent_loader.delete_conversation()`（`:207-212`）只删 `conversations` / `display_messages` /
+`harness_traces` 三张表，**LangGraph 的 checkpoint、Store 里的记忆、沙箱内文件都不在删除范围内** ——
+即"用户点删除"与"数据真删除"目前不等价。（注：本轮 MongoDB 未启动，`list_collection_names` 取不到，
+checkpoint 残留量未能量化，实施时需先测。）
+
+### 1.5 `citations/resolve` —— 数据分级问题，而不是代码问题
+
+`citations.py:14-23` 只接受 `citation_id`，无任何身份。需要区分的是：**本项目的多租户边界在
+"会话/记忆/沙箱"这一层，ERP 主数据（供应商、物料、批次）本身是实验室共享的**（Adapter 与 mock
+数据集都不按 user_id 过滤）。所以这里不宜机械地补一个 ownership 检查。
+
+### 1.6 `web_fetch` / `install_skill` SSRF
+
+`web_fetch.py:395` 只校验协议；无任何私网/回环/元数据地址拦截（全文 `grep` 无 `ipaddress`、
+无私网判定）；`:414` 是 `follow_redirects=True`，即使加了前置检查也会被跳转绕过。
+请求由**宿主机进程**发出，所以这条路径正好能重新跨过上一轮辛苦建立的回环边界：
+被提示注入的 Agent 可以从宿主机进程出发，用下载接口那种跳目录形态把 `.env` 读回来，
+或者直连 `127.0.0.1:9000/sse` 调写操作工具。威胁来源不一定是恶意用户，**恶意网页内容就够了**。
+
+一处更正（我上轮说过头了）：`_install_dependencies`（`:611-651`）实测**不会**在宿主机 pip 安装 ——
+沙箱不可用时它只记 warning 并跳过（`:646-651`）。风险仍然存在于容器内（执行攻击者指定的依赖集 =
+容器内任意代码执行，且这些文件会被回拷到宿主 skill 目录并持久化进 Store），但"污染宿主机环境"这句不成立。
+
+---
+
+## 2. 三个必答问题
+
+### 问题一：鉴权边界（哪些公开，哪些私有）
+
+建议分三档，而不是"全部加鉴权"：
+
+**A. 公开（无需身份）**
+- `GET /health`、`GET /`：只返回固定字符串，无数据。保持公开便于启动顺序自检与脚本探活。
+- `GET /api/citations/resolve`：只读、返回实验室共享主数据。**建议保持"需登录但不做归属校验"**，
+  即从公开降级为私有，而不是加 ownership —— 加错的 ownership 检查会让前端脚注点击随机失败，
+  而收益为零。风险点：`order:PO0046` 这类采购单含经费归属，若你认为这属于个人数据，
+  就把它挪到 B 档（需要你确认，见第 5 节问题 3）。
+
+**B. 私有 + 必须校验归属（thread / 文件 / 沙箱级）**
+- `GET /api/history`（列表按 session 的用户，不再接受 `?user_id=`）
+- `GET /api/history/{thread_id}/messages`、`DELETE /api/history/{thread_id}`
+- `POST /api/chat/stream`、`POST /api/chat/{thread_id}/resume`、
+  `GET /api/chat/{thread_id}/state`、`GET /api/chat/{thread_id}/history`
+- `GET /api/download/{filename}`（文件必须有归属，见问题三）
+
+**C. 不经 HTTP 暴露（保持网络层隔离，不走业务鉴权）**
+- MCP `127.0.0.1:9000`：上一轮已绑回环。它**不面向浏览器**，调用方只有本机 agent 进程。
+  建议本轮只做"决策记录 + 可选项"，不实施 token —— 理由见第 4 节 P4。
+
+判据用一句话概括：**凡是"按 thread_id / filename / container 取数据"的接口都要归属校验；
+凡是"按业务 id 取共享主数据"的接口只要认证。**
+
+### 问题二：方案选型（API Key 还是 Session，前端怎么带）
+
+| 方案 | 能解决什么 | 代价 / 风险 | 结论 |
+|---|---|---|---|
+| **(a) 静态 API Key**（env 配一个 `X-API-Key`） | 挡住"非本机/非授权进程"；**不解决越权** —— 所有用户共享同一个密钥，`user_id` 仍然由客户端声明，IDOR 原样存在 | 改动最小（一个 dependency）；密钥必须下发给浏览器才能被前端使用 → 密钥等于公开 | 不能作为主方案，只能作为**脚本侧的辅助通道** |
+| **(b) 服务端 Session + HttpOnly Cookie** | 一次解决根因：身份由服务端签发并持有；`user_id` 从 cookie 推导，客户端无法伪造；前端不需要任何身份代码 | 需要一张 session 集合 + 签发/校验 + **必须先修 CORS**；对非浏览器调用方（评测脚本、`test_mcp`、curl）需要测试钩子 | **推荐** |
+| (c) 签名 Token（JWT/HMAC）放 `Authorization` | 无状态、便于横向扩展 | token 存在 `localStorage` → XSS 可读；无法即时撤销（用户删会话后旧 token 仍有效）；引入签名密钥管理；而这个项目根本没有第二个消费端 | 不推荐（本机单前端场景下只有成本没有收益） |
+
+选 (b) 的核心理由是**它与现有代码形状最贴合**：`sandbox_manager._user_map[user_id]`、
+`_sandboxes_by_user`、`ProcurementContext(user_id)` 全都已经以 `user_id` 为键；
+需要换掉的只是"`user_id` 从哪来"这一句话，而不是数据模型。
+
+**前端怎么带（关键：几乎不用带）**
+
+- 保持现在的**同源 `/api` + `next.config.ts` rewrite**（`api.ts:16`），浏览器自动带 cookie，
+  `fetch` 默认 `credentials: "same-origin"` 即可，`api.ts` 里删掉 `USER_ID` 常量，
+  `useChat.ts` 请求体不再发 `user_id`/`username`。
+- **零登录 UX 的保留方式**：后端提供 `POST /api/session`（或首次请求无 cookie 时自动签发），
+  在本机单用户前提下直接把当前会话认成 `user-001` 并写 cookie。这样"没有登录页"的体验不变，
+  但身份归属从客户端转到服务端 —— 越权防护成立的关键不是"有登录页"，而是"客户端不能自选身份"。
+  代价：这一步在本机相当于"谁能连上 8000 谁就能领一个身份"，因此它与 P0（修穿越、绑回环、CORS）
+  是绑定关系，不能单独拿出来当安全成果。
+- **`ChatRequest` 里的 `user_id`/`username` 怎么处理**：建议**直接从模型删掉**（前端同步改），
+  而不是"保留但忽略"。理由是上一轮 resume 422 的教训反过来用：字段留着不用，
+  下一个写前端的人会以为它生效。已有 `test_resume_contract.py` 的字段契约测试可以扩展成
+  双向检查（后端必填 ⊆ 前端声明，且前端不得再声明身份字段）。
+  `username` 只用于界面显示，改由 session 返回。
+
+**给非浏览器调用方的口子**：可选 `X-Service-Key`（默认空 = 功能关闭），仅用于评测/运维脚本，
+拿到的是显式的 `default_user` 身份。这确实是"双通道"，风险要讲清楚：一旦误配进前端就是永久后门。
+约束方式：只有 `MCP_HOST`/`API_HOST` 为回环时才生效 + 每次使用打 WARNING 日志 + 一条测试断言
+"浏览器可达路径不检查该头"。若你希望更保守，就完全不做，评测改为进程内调用（现状其实已经是进程内）。
+
+### 问题三：怎么防越权（thread_id / sandbox 归属校验）
+
+**1. 单一收口点，而不是每处写 if**
+
+新增一个 FastAPI 依赖：`require_thread_member(thread_id) -> str`，内部就一行现有能力：
+`get_conversation_user_id(thread_id)`，与 session 的 `user_id` 不符则拒绝。
+`history.py` 的三个路由、`/api/chat/{thread_id}/*` 四个路由全部挂这一个依赖。
+
+- 状态码建议 **404 而不是 403**：403 会告诉探测者"这个 thread_id 存在且属于别人"。
+- 未拥有者不得泄露任何计数或标题 —— 列表接口一律以 session 用户为过滤条件（现在以入参为条件）。
+
+**2. 归属必须在创建时原子建立**
+
+现在 `chat.py:406-413` 是 `thread_id = request.thread_id or 生成` + 每轮 `save_conversation` 覆写。
+问题：客户端可以自带任意 `thread_id`；而 `conversation` 文档不存在时 `existing_owner` 为 None，
+第一个请求就"认领"了它 —— 包括**删除后重建同一 id**（见第 3 点）。
+改法：`insert_one` + `thread_id` 唯一索引（或 `upsert` + `$setOnInsert`），只有"文档不存在"才写入归属，
+存在且不同则拒绝；后续轮次不得再改 owner（现在的 `save_conversation` 每轮 `$set` user_id，等于可以改归属）。
+
+**3. 删除要闭合，否则越权窗口会重新打开**
+
+`delete_conversation` 只删三张表 → checkpoint / Store 记忆 / 沙箱文件残留，且
+`get_conversation_user_id` 返回 None 后该 `thread_id` 可被他人认领（"孤儿 thread 复活"）。
+建议：删除动作扩展为级联（display_messages + conversations + harness_traces + 该 thread 的
+LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` 留 `deleted_at` 墓碑，
+认领逻辑遇到墓碑直接拒绝。实施前需要先测 checkpoint 的实际存放位置与数量（本轮 Mongo 未启动，未测到）。
+
+**4. 文件归属：per-user 目录 + 严格净化**
+
+- 下载根改为 `DOWNLOAD_DIR / user_id / filename`，`user_id` 只来自 session（绝不用 `remote_path`/`filename` 推导）。
+- 净化两条硬规则，缺一不可：
+  `Path(filename).name == filename`（挡 `..`、`/`、`\`、`%5c` 全部形态）
+  以及 `(root / filename).resolve().is_relative_to(root.resolve())`（挡符号链接与残余形态）。
+  注：Windows 上仅靠 `.name` 不够 —— 本轮实测就是反斜杠形态绕过，必须两条并存。
+- **把 `DOWNLOAD_DIR` 移出源码树**（如 `%LOCALAPPDATA%\erp-ai\download`）。理由纯粹是纵深防御：
+  现在下载目录就在 `src/` 下，穿越到 `.env` 只要两级 `..`；移出后攻击者要多猜一层绝对路径。
+- `download_sandbox_file.py` 的本地回退（`:128-147`）不能简单删 —— lifespan 注释明确说
+  沙箱不可用时会回退 LocalShell，那条路径下文件本来就在宿主机。建议改为：只允许
+  该用户本次会话的工作区内根（沙箱 `/workspace` 或 LocalShell 的 per-user 目录），
+  其余位置直接返回错误。
+- 同文件里的命令注入顺带修：`:77/83/87/173` 把 `remote_path`/`path` 直接插进 shell 字符串，
+  `'` 可逃逸。改用 `shlex.quote()` 或 list-form exec。
+
+**5. 沙箱越权读：接线到已有 ContextVar，不新建机制**
+
+`download_sandbox_file.py:27-47` 的 `_get_docker_container()` 会返回**第一个**名字以
+`erp-sandbox-` 开头的运行中容器 —— 用户 A 的一次 `download_sandbox_file` 可以读走用户 B 容器里的
+`/workspace/*`。修法是把该私有函数整体替换为 `sandbox_holder.get_sandbox()`（`chat.py:116` 已经为
+本次请求 `bind_sandbox(user_id)` 过），`list_sandbox_files` 同理。这条改动小、收益直接，适合放进 P1。
+
+**6. SSRF：把"发请求"这件事收进一个函数**
+
+- 新增唯一的出网入口（`_safe_get(url)`）：解析 DNS → 拒 `127.0.0.0/8`、`::1`、`10/8`、`172.16/12`、
+  `192.168/16`、`169.254.0.0/16`（云元数据）、`0.0.0.0`；**逐跳**校验，并把
+  `follow_redirects=True` 改成手动跟随（每跳重新解析校验），否则检查形同虚设。
+- `install_skill` 再加一层产品判断：它实际只需要 GitHub，因此用**主机名白名单**
+  （`github.com`、`codeload.github.com`、`objects.githubusercontent.com`、`raw.githubusercontent.com`）
+  比通用私网黑名单更稳。代价：以后想从别处装 skill 需要显式加白名单 —— 我认为这正是该有的摩擦。
+- 大小与类型上限（现在只有 `len==0` 检查）；zip 条目名未挡 `../`（zip slip），一并加。
+
+**7. MCP 直连绕过审批（本稿不解决，只标注）**
+
+绑回环之后仍然成立：**绕过 agent 中间件直连 9000 就不经 HITL**。任何 MCP 侧 token 都只补认证，
+不补审批。真正的解法是把审批下沉到 Adapter/工具层（写操作前落一条待确认记录），
+那是一个独立议题，建议下一轮单独设计。
+
+---
+
+## 3. 前端需要配合的改动（清单）
+
+`frontend/src/lib/api.ts`：删 `USER_ID` 常量与 `?user_id=` 拼接；`deleteConversation`/`getMessages` 不变。
+`frontend/src/hooks/useChat.ts`：请求体去掉 `user_id`/`username`；显示名改从 session 接口取。
+`frontend/src/lib/types.ts`：`ChatRequest` 去掉两个字段（与后端同步，靠契约测试钉住）。
+`frontend/next.config.ts`：不动（同源 rewrite 是 cookie 方案成立的前提）。
+新增：`GET /api/session`（拿当前身份与显示名，供侧栏显示）；`POST /api/session`（本机自动签发）。
+
+工作量集中在 `useChat.ts` 与后端路由装饰，前端不需要登录页；本轮我不改任何这些文件。
+
+---
+
+## 4. 分阶段实施顺序（每阶段独立可交付、且合上就全绿）
+
+| 阶段 | 内容 | 为什么这个顺序 | 规模估计 |
+|---|---|---|---|
+| **P0** | ✅ 已完成：两条净化规则（收进 `src/agent/download_paths.py`，三个写入点与读取点共用）+ CORS 精确列表。**未做**：下载根移出源码树、per-user 子目录 —— 前者只是纵深防御，后者依赖 P1 的可信身份，混进同一个 commit 会让改动边界含糊 | 这是当时唯一已确认的"读走 API Key"通道；且不依赖任何身份机制，风险最低、可立刻合 | 后端 4 文件 + 测试 9 项 |
+| **P1** | session 签发与校验（Mongo 一张小集合 + `Depends`）；删 `ChatRequest.user_id/username`；`require_thread_member` 挂到 7 个路由；`conversations` 唯一索引 + `$setOnInsert` 认领；删除级联 + 墓碑 | 认证先于授权（第 0 节），且 CORS 已在 P0 修好，cookie 才安全 | 后端 5-6 文件 + 前端 3 文件 + 测试 |
+| **P2** | `download_sandbox_file` / `list_sandbox_files` 改用 `get_sandbox()`；本地回退限定根；`shlex.quote` | 跨用户容器读，依赖 P1 的可信 `user_id` 才有意义 | 1 文件 + 测试 |
+| **P3** | `_safe_get` + 逐跳校验 + GitHub 主机名白名单 + 大小上限 + zip slip | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 1 文件 + 测试 |
+| **P4** | OpenAPI 契约守卫（私有路由必须声明 401/403 且存在 securityScheme）；可选 `X-Service-Key`；MCP token 决策记录 | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 测试 1 文件 |
+
+配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（当前基线 257 项）
++ `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
+越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
+评测都走进程内 `Command(resume=...)` 才躲过所有测试。
+
+---
+
+## 5. 决策记录（用户已于 2026-10-23 确认）
+
+1. **零登录 UX：保留**。后端在无 cookie 时自动为本机请求签发身份。这个决定明确依赖回环绑定 ——
+   也就是说"谁能连上 8000 谁就能领一个身份"是被接受的取舍，前提是只有本机能连上 8000。
+   因此这条与"不绑 `0.0.0.0`"是绑定关系：任何一方被以后改动，另一方立刻变成洞。
+2. **多用户不是真需求**。P1 只做到"防误认领"的及格线：归属校验、认领原子化、删除闭口；
+   不引入完整多租户机制（不做角色、不做配额、不做跨用户共享语义）。
+3. **`citations/resolve` 定 B 档：需要认证，但不加 ownership 过滤**。业务记录（`order` / `lot`）
+   按公共业务数据对待 —— Adapter 与数据集本身都不按 user 过滤，硬加归属只会让脚注随机失败。
+4. **API Key：立即重置**（由用户在 DeepSeek 控制台操作；我无法代为重置凭证，也不擅自改 `.env` 里的值）。
+   配套取证结论：本轮扫描 29 个提交、1324 个 git 对象（二进制精确比较）+ 全工作树，
+   **这把 Key 从未进入 git 对象库，工作树里也没有第二份明文副本** —— 唯一的暴露通道就是 1.1 那条
+   HTTP 读取路径，已随 P0 关闭。重置之后请把新值只写进 `.env`（该文件 gitignored 且从未被跟踪），
+   不要贴进聊天、issue 或提交信息。
+   仍未做的一层保险：把 API Key 从"源码树同级"挪走。P0 之后穿越读不到东西了，这条属于纵深防御，
+   留待下一轮与 auth 一起考虑。
+
+## 6. 实施状态
+
+| 阶段 | 状态 | 提交 |
+|---|---|---|
+| P0 路径穿越双保险 + CORS 精确化 | **已完成**（含 9 项 HTTP 级测试，全量 266 项 + 记忆层 34 项通过） | `1a449a9` |
+| P1 session + 归属收口（及格线版） | 待做，与 auth 代码同一个 commit，不与 P0 混 | — |
+| P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | 待做 | — |
+| P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
+| P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
+
+P1 开工前需要先起 MongoDB，补测 1.4 里那个未量化的数：删除一个 thread 之后 LangGraph
+checkpoint 与 Store 记忆的实际残留条数。本轮 MongoDB 未启动（27017 拒绝连接），该数字没取到。
