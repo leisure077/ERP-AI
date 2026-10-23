@@ -28,7 +28,6 @@ READ_OPS = (
     "get_supplier",
     "search_consumables",
     "page_consumables",
-    "get_consumable",
     "get_consumable_by_sku",
     "list_consumables_by_supplier",
     "page_stock",
@@ -93,7 +92,7 @@ class FixtureAdapter(MockAdapter):
         self.orders = []
         self._supplier_index = {}
         self._sku_index = {}
-        self._id_index = {}
+        self._order_index = {}
         self._next_lot_id = 9001
         self._next_order_id = 7001
 
@@ -105,12 +104,16 @@ class FixtureAdapter(MockAdapter):
         for row in fixtures.get("suppliers", []):
             supplier = _from_row(Supplier, copy.deepcopy(row))
             self.suppliers.append(supplier)
-            self._supplier_index[supplier.id] = supplier
+            self._supplier_index[supplier.code] = supplier
         for row in fixtures.get("consumables", []):
             item = _from_row(Consumable, copy.deepcopy(row))
+            if not item.supplier_code and item.supplier_id:
+                # 夹具允许只写 supplier_id；补齐 code，不然按编码筛选会漏掉这条
+                item.supplier_code = next(
+                    (s.code for s in self.suppliers if s.id == item.supplier_id), ""
+                )
             self.consumables.append(item)
             self._sku_index[item.sku] = item
-            self._id_index[item.id] = item
         for row in fixtures.get("lots", []):
             lot = _from_row(StockLot, copy.deepcopy(row))
             self.lots.append(lot)

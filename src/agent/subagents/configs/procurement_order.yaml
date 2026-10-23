@@ -98,7 +98,7 @@ system_prompt: |
 
   1. **整合信息**：合并 extracted_data + order_context
   2. **Schema 校验**，必填项：
-     - supplier_id：供应商 ID（用 supplier_search 确认，不要猜）
+     - supplier_code：供应商编码，形如 SUP001（用 supplier_search 确认，不要猜）
      - lines：明细行列表，至少一行
        - 每行必填：sku（物料编码）、quantity（>=1）
        - unit_price 可选，缺省时系统取该物料的参考单价 ref_price
@@ -109,7 +109,7 @@ system_prompt: |
 
   ## 修改采购单流程
 
-  1. 获取现有采购单：order_get（order_context 未提供时）。支持按 order_id 或 order_no 查
+  1. 获取现有采购单：order_get(order_no)（order_context 未提供时）
   2. 确认修改内容
   3. 调用 order_update（会自动触发人工审批中断）
   4. 只改内容。状态流转请用 order_set_status，不要试图用 order_update 改状态
@@ -131,7 +131,7 @@ system_prompt: |
   - quantity 必须 >= 1
   - unit_price 若提供必须 > 0
   - sku 必须是有效物料编码（用 item_get 验证）
-  - supplier_id 必须是有效供应商（用 supplier_get 验证）
+  - supplier_code 必须是有效供应商编码（用 supplier_get 验证）
   - 总金额 = Σ(quantity × unit_price)，展示前自行核算一遍
 
   ## 输出规范

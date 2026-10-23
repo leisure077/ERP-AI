@@ -65,15 +65,21 @@ class ErpAdapter(ABC):
         """分页查询供应商。status 使用 'active' / 'inactive'，不是 1 / 0。"""
 
     @abstractmethod
-    async def get_supplier(self, supplier_id: int) -> Optional[Supplier]:
-        """按 ID 获取供应商详情。"""
+    async def get_supplier(self, supplier_code: str) -> Optional[Supplier]:
+        """按供应商编码（如 SUP001）获取供应商详情。
+
+        入参用自然键而非整型 id：整型 id 是实现方派生出来的，换个上游系统
+        或换个派生算法就变，而供应商编码是业务方给的、跨系统稳定的。
+        """
 
     @abstractmethod
     async def create_supplier(self, payload: Dict[str, Any]) -> Supplier:
         """新建供应商。"""
 
     @abstractmethod
-    async def set_supplier_status(self, supplier_id: int, status: str) -> Optional[Supplier]:
+    async def set_supplier_status(
+        self, supplier_code: str, status: str
+    ) -> Optional[Supplier]:
         """启停供应商合作状态。"""
 
     # ------------------------------------------------------------------
@@ -93,14 +99,10 @@ class ErpAdapter(ABC):
         category: Optional[str] = None,
         brand: Optional[str] = None,
         storage: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
         hazard_only: bool = False,
     ) -> Page:
         """分页查询耗材，支持分类 / 品牌 / 存储条件 / 是否危化品筛选。"""
-
-    @abstractmethod
-    async def get_consumable(self, consumable_id: int) -> Optional[Consumable]:
-        """按 ID 获取耗材详情。"""
 
     @abstractmethod
     async def get_consumable_by_sku(self, sku: str) -> Optional[Consumable]:
@@ -108,7 +110,7 @@ class ErpAdapter(ABC):
 
     @abstractmethod
     async def list_consumables_by_supplier(
-        self, supplier_id: int, limit: int = 50
+        self, supplier_code: str, limit: int = 50
     ) -> List[Consumable]:
         """列出某供应商供应的全部耗材。"""
 
@@ -184,11 +186,11 @@ class ErpAdapter(ABC):
 
     @abstractmethod
     async def create_order(self, payload: Dict[str, Any]) -> PurchaseOrder:
-        """创建采购单。payload 使用领域字段（supplier_id / lines / project_code）。"""
+        """创建采购单。payload 使用领域字段（supplier_code / lines / project_code）。"""
 
     @abstractmethod
     async def update_order(
-        self, order_id: int, payload: Dict[str, Any]
+        self, order_no: str, payload: Dict[str, Any]
     ) -> Optional[PurchaseOrder]:
         """更新采购单。"""
 
@@ -201,13 +203,13 @@ class ErpAdapter(ABC):
         status: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
     ) -> Page:
         """分页查询采购单。"""
 
     @abstractmethod
-    async def get_order(self, order_id: int) -> Optional[PurchaseOrder]:
-        """按 ID 获取采购单详情（含明细行）。"""
+    async def get_order(self, order_no: str) -> Optional[PurchaseOrder]:
+        """按订单号获取采购单详情（含明细行）。"""
 
     @abstractmethod
     async def search_order_lines(
@@ -226,6 +228,6 @@ class ErpAdapter(ABC):
 
     @abstractmethod
     async def set_order_status(
-        self, order_id: int, status: str
+        self, order_no: str, status: str
     ) -> Optional[PurchaseOrder]:
         """流转采购单状态。status 使用语义字符串，不是数字。"""

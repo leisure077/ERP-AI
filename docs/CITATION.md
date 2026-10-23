@@ -388,7 +388,7 @@ C 的提交信息里会明确写"未做构建验证"，并附 5 步手工核对�
 | 失效表现 | 进程重启后同一单据算出新 id；查询静默返回空或错记录，不抛异常 |
 | 实际做法 | `stable_id(kind, *parts)`：sha256 前 8 字节，跨进程/跨机器一致；`kind` 参与派生避免跨实体撞号 |
 | 为什么不用 crc32 | crc32 只有 32 位，1 万条记录的碰撞概率约 1%（生日问题），撞了会**取错记录**且不报错 |
-| 为什么没改自然键 | 改入参要动工具契约、提示词与子 Agent YAML。本轮先把"不稳定"这个**会产生错误结果**的部分修掉；自然键迁移见下方遗留 |
+| 为什么先修 stable_id 而不是直接换自然键 | 换入参要动工具契约、提示词、子 Agent YAML 与 12 条评测用例。`stable_id` 先消除"不稳定"这个**会产生错误结果**的部分；自然键迁移随后作为独立变更完成（见下） |
 | 顺带修掉的关系错误 | `_to_order.supplier_id` / `_to_consumable.supplier_id` 原先写死 `0`，导致"按供应商筛订单"永远筛不出、`list_consumables_by_supplier` 直接返回前 N 条**别家供应商**的物料。现统一用 `stable_id("supplier", 名称)`，与 `Supplier.id` 同源 |
 
 验证：`src/test/test_erpnext_ids.py`（8 项）。核心一条用两个不同的 `PYTHONHASHSEED`
@@ -399,6 +399,28 @@ seed=1  旧实现 abs(hash)%1e8 = 36857902      新实现 = 9668775236264703449
 seed=2  旧实现 abs(hash)%1e8 = 50961487      新实现 = 9668775236264703449
 ```
 
-**遗留（未做）**：整型 id 仍不可反查，`get_*` 只能扫描前 1000 条比对。
-彻底解法是把这些入参改成自然键（`order_no` / `sku` / `code`），需要同步改工具契约、
-两个子 Agent 的 YAML 与提示词，作为独立变更再做。当前 citation 已全程使用自然键，不受影响。
+### 后续：入参改自然键（已完成）
+
+`stable_id` 只解决了"数字不变"，没有解决"这层数字本来就不该存在"。它不可反查，
+`get_*` 只能扫描前 1000 条比对，且与 citation 口径（`code` / `sku` / `order_no`）分叉。
+因此所有**入参**已统一改为自然键：
+
+| 原入参 | 现入参 | 方法 |
+|---|---|---|
+| `supplier_id` | `supplier_code` | `get_supplier` / `set_supplier_status` / `item_by_supplier` / `item_page` / `item_create` / `order_create` / `order_page` |
+| `order_id` | `order_no` | `get_order` / `update_order` / `order_set_status`（`order_get` 已彻底去掉 `order_id`） |
+| `consumable_id` | `sku` | `get_consumable` 直接删除（全仓零调用方，已有 `get_consumable_by_sku`） |
+
+三点必须一起做，只改入参会做出半成品：
+
+1. **出参补 `supplier_code`。** `Consumable` / `PurchaseOrder` 原先只有 `supplier_id` + `supplier_name`，
+   改入参后模型拿不到编码，会直接瞎猜。
+2. **ERPNext 侧无需额外查询。** `custom_default_supplier` / `supplier` 存的就是 `Supplier.name`，
+   也就是业务编码，服务端可直接 `filters` 过滤——顺带把 `list_consumables_by_supplier`
+   与 `page_consumables` 的"拉全表再内存比对"去掉了。
+3. **整型 id 仍留在出参里**（`item_id` / `order_id` / `supplier_id`）。这不是漏改：它们是展示字段，
+   删掉会破坏既有评测断言（`expected.supplier_id`）。契约上只约定"不作入参"。
+
+回归守卫：`test_adapters.py::test_no_integer_id_as_tool_input` 遍历全部工具 schema，
+只要有任何工具重新把 `supplier_id` / `order_id` / `item_id` / `lot_id` / `consumable_id`
+写成入参，测试直接失败。

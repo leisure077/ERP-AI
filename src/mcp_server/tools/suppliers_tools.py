@@ -73,19 +73,20 @@ def register_supplier_tools(mcp: FastMCP):
         return _ok(page.to_dict())
 
     @mcp.tool()
-    async def supplier_get(supplier_id: int) -> str:
-        """按供应商 ID 获取详情，含危化品经营资质与代理品牌。
+    async def supplier_get(supplier_code: str) -> str:
+        """按供应商编码获取详情，含危化品经营资质与代理品牌。
 
         Args:
-            supplier_id: 供应商 ID（整数）。不确定时先用 supplier_search 查
+            supplier_code: 供应商编码，形如 SUP001。不确定时先用 supplier_search 查。
+                不要传 supplier_id 那个长整数——整型 id 是内部实现细节，不作为入参。
 
         Returns:
             供应商对象；不存在时返回 {"error": ...}
         """
         adapter = get_adapter()
-        supplier = await adapter.get_supplier(supplier_id)
+        supplier = await adapter.get_supplier(supplier_code)
         if not supplier:
-            return _err(f"未找到供应商: {supplier_id}")
+            return _err(f"未找到供应商编码: {supplier_code}")
         return _ok(supplier.to_dict())
 
     @mcp.tool()
@@ -137,11 +138,11 @@ def register_supplier_tools(mcp: FastMCP):
         return _ok(supplier.to_dict())
 
     @mcp.tool()
-    async def supplier_set_status(supplier_id: int, status: str) -> str:
+    async def supplier_set_status(supplier_code: str, status: str) -> str:
         """启停供应商合作状态。
 
         Args:
-            supplier_id: 供应商 ID
+            supplier_code: 供应商编码，形如 SUP001
             status: 目标状态：active=合作中，inactive=已停止
 
         Returns:
@@ -150,7 +151,7 @@ def register_supplier_tools(mcp: FastMCP):
         if status not in _VALID_STATUS:
             return _err(f"status 只能是 {'/'.join(_VALID_STATUS)}，收到: {status}")
         adapter = get_adapter()
-        supplier = await adapter.set_supplier_status(supplier_id, status)
+        supplier = await adapter.set_supplier_status(supplier_code, status)
         if not supplier:
-            return _err(f"未找到供应商: {supplier_id}")
+            return _err(f"未找到供应商编码: {supplier_code}")
         return _ok(supplier.to_dict())

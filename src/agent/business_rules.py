@@ -85,12 +85,12 @@ RuleCheck = Callable[[Dict[str, Any], Any, Dict[str, Any]], Awaitable[Optional[V
 
 async def _check_hazard_supplier_license(args, adapter, params) -> Optional[Violation]:
     """危化品采购需供应商具备经营资质。"""
-    supplier_id = args.get("supplier_id")
+    supplier_code = args.get("supplier_code")
     lines = args.get("lines") or []
-    if not supplier_id or not lines:
+    if not supplier_code or not lines:
         return None
 
-    supplier = await adapter.get_supplier(int(supplier_id))
+    supplier = await adapter.get_supplier(str(supplier_code))
     if supplier is None:
         # 未知供应商交给工具自己报错，规则不越权
         return None
@@ -118,6 +118,7 @@ async def _check_hazard_supplier_license(args, adapter, params) -> Optional[Viol
             f"{'、'.join(hazardous)}。请改用有资质的供应商。"
         ),
         detail={
+            "supplier_code": supplier.code,
             "supplier_id": supplier.id,
             "supplier_name": supplier.name,
             "hazard_license": None,

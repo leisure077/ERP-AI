@@ -237,6 +237,9 @@ class ERPNextAdapter(ErpAdapter):
             if row.get("custom_default_supplier")
             else 0,
             supplier_name=row.get("custom_default_supplier") or "",
+            # ERPNext 里 Supplier 的 name 就是业务编码，与 custom_default_supplier 同源。
+            # 工具入参用这个字段：整型 id 不可反查，改一次派生算法就全断。
+            supplier_code=row.get("custom_default_supplier") or "",
             cas_no=row.get("custom_cas_no"),
             purity=row.get("custom_purity"),
             grade=row.get("custom_grade"),
@@ -284,6 +287,7 @@ class ERPNextAdapter(ErpAdapter):
             if row.get("supplier")
             else 0,
             supplier_name=row.get("supplier") or "",
+            supplier_code=row.get("supplier") or "",
             lines=lines,
             total_amount=float(row.get("grand_total") or 0.0),
             status=self._map_order_status(row.get("docstatus"), row.get("status")),
@@ -343,15 +347,17 @@ class ERPNextAdapter(ErpAdapter):
             size=size,
         )
 
-    async def get_supplier(self, supplier_id: int) -> Optional[Supplier]:
-        # 领域模型用整数 ID，ERPNext 用单据名做主键，这里需要一次名称解析。
-        # 注意：整型 id 不可反查，只能扫描比对——数据量大时应改为按 code 直接取，
-        # 或者维护一张稳定的 name → id 映射表。1000 条之外的项目这里查不到。
-        rows = await self._list("Supplier", ["name"], limit_page_length=1000)
-        for row in rows:
-            if stable_id("supplier", row.get("name") or "") == supplier_id:
-                return self._to_supplier(await self._get("Supplier", row["name"]))
-        return None
+    async def get_supplier(self, supplier_code: str) -> Optional[Supplier]:
+        code = (supplier_code or "").strip()
+        if not code:
+            return None
+        try:
+            return self._to_supplier(await self._get("Supplier", code))
+        except httpx.HTTPStatusError as exc:
+            # 404 = 编码不存在，属于正常业务分支，不该冒泡成 500
+            if exc.response.status_code == 404:
+                return None
+            raise
 
     async def create_supplier(self, payload: Dict[str, Any]) -> Supplier:
         doc = {
@@ -367,12 +373,12 @@ class ERPNextAdapter(ErpAdapter):
         created = await self._create("Supplier", doc)
         return self._to_supplier(created)
 
-    async def set_supplier_status(self, supplier_id: int, status: str) -> Optional[Supplier]:
-        supplier = await self.get_supplier(supplier_id)
+    async def set_supplier_status(self, supplier_code: str, status: str) -> Optional[Supplier]:
+        supplier = await self.get_supplier(supplier_code)
         if not supplier:
             return None
         await self._update("Supplier", supplier.code, {"disabled": 1 if status == SupplierStatus.INACTIVE else 0})
-        return await self.get_supplier(supplier_id)
+        return await self.get_supplier(supplier_code)
 
     async def search_consumables(self, keyword: str, limit: int = 20) -> List[Consumable]:
         rows = await self._list(
@@ -394,7 +400,7 @@ class ERPNextAdapter(ErpAdapter):
         category: Optional[str] = None,
         brand: Optional[str] = None,
         storage: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
         hazard_only: bool = False,
     ) -> Page:
         fields = [
@@ -412,6 +418,10 @@ class ERPNextAdapter(ErpAdapter):
             filters.append(["brand", "=", brand])
         if hazard_only:
             filters.append(["custom_hazard_class", "is", "set"])
+        if supplier_code:
+            # custom_default_supplier 存的就是 Supplier.name（业务编码），可服务端过滤。
+            # 之前只能先拉一页再内存比对，分页数与 total 会跟着错。
+            filters.append(["custom_default_supplier", "=", supplier_code.strip()])
 
         limit_start = (max(1, current) - 1) * size
         rows = await self._list(
@@ -422,45 +432,26 @@ class ERPNextAdapter(ErpAdapter):
         # 存储条件是自定义字段，ERPNext 不支持在 filters 里做值映射，放到内存过滤
         if storage:
             items = [c for c in items if c.storage == storage]
-        if supplier_id is not None:
-            items = [c for c in items if c.supplier_id == supplier_id]
 
         total = await self._count("Item", filters or None)
         return Page(records=items, total=total, current=current, size=size)
-
-    async def get_consumable(self, consumable_id: int) -> Optional[Consumable]:
-        # 按整型 id 取物料需要扫描比对（id 不可反查）。能用 sku 的路径请走
-        # get_consumable_by_sku——那是 O(1) 的直接取数。
-        rows = await self._list("Item", ["item_code"], limit_page_length=1000)
-        for row in rows:
-            if stable_id("item", row.get("item_code") or "") == consumable_id:
-                return self._to_consumable(await self._get("Item", row["item_code"]))
-        return None
 
     async def get_consumable_by_sku(self, sku: str) -> Optional[Consumable]:
         return self._to_consumable(await self._get("Item", sku))
 
     async def list_consumables_by_supplier(
-        self, supplier_id: int, limit: int = 50
+        self, supplier_code: str, limit: int = 50
     ) -> List[Consumable]:
-        """按供应商取物料。
+        """按供应商编码取物料。
 
-        整型 id 不可反查，因此先用一次 Supplier 名称扫描把它还原成供应商名，
-        再按 Item.custom_default_supplier 做服务端过滤（该字段是本项目的自定义字段）。
+        ``custom_default_supplier`` 存的就是 Supplier.name，直接做服务端过滤，
+        不再需要先扫全表把整型 id 还原成名称那一步。
 
-        此前这里直接返回前 ``limit`` 条物料、完全没用 supplier_id——
+        历史教训：此处曾直接返回前 ``limit`` 条物料、完全没用入参——
         表现是"有数据、但都是别家供应商的"，比返回空更难发现。
         """
-        supplier_rows = await self._list("Supplier", ["name"], limit_page_length=1000)
-        supplier_name = next(
-            (
-                row.get("name")
-                for row in supplier_rows
-                if stable_id("supplier", row.get("name") or "") == supplier_id
-            ),
-            None,
-        )
-        if not supplier_name:
+        code = (supplier_code or "").strip()
+        if not code:
             return []
 
         rows = await self._list(
@@ -468,7 +459,7 @@ class ERPNextAdapter(ErpAdapter):
             ["item_code", "item_name", "item_group", "brand", "stock_uom", "standard_rate",
              "safety_stock", "custom_cas_no", "custom_storage_condition", "custom_hazard_class",
              "custom_default_supplier"],
-            filters=[["custom_default_supplier", "=", supplier_name]],
+            filters=[["custom_default_supplier", "=", code]],
             limit_page_length=limit,
         )
         return [self._to_consumable(row) for row in rows]
@@ -493,6 +484,7 @@ class ERPNextAdapter(ErpAdapter):
             "custom_grade": payload.get("grade"),
             "custom_storage_condition": payload.get("storage") or Storage.AMBIENT,
             "custom_hazard_class": payload.get("hazard_class"),
+            "custom_default_supplier": payload.get("supplier_code"),
         }
         doc = {k: v for k, v in doc.items() if v is not None}
         created = await self._create("Item", doc)
@@ -641,9 +633,12 @@ class ERPNextAdapter(ErpAdapter):
         )
 
     async def create_order(self, payload: Dict[str, Any]) -> PurchaseOrder:
-        supplier = await self.get_supplier(payload["supplier_id"])
+        supplier_code = (payload.get("supplier_code") or "").strip()
+        supplier = await self.get_supplier(supplier_code) if supplier_code else None
+        if not supplier:
+            raise KeyError(f"未知供应商编码: {supplier_code or '(未提供)'}")
         doc: Dict[str, Any] = {
-            "supplier": supplier.code if supplier else payload.get("supplier_code"),
+            "supplier": supplier.code,
             "transaction_date": payload.get("created_at"),
             "schedule_date": payload.get("expected_date"),
             "custom_project_code": payload.get("project_code"),
@@ -662,11 +657,13 @@ class ERPNextAdapter(ErpAdapter):
         return self._to_order(created)
 
     async def update_order(
-        self, order_id: int, payload: Dict[str, Any]
+        self, order_no: str, payload: Dict[str, Any]
     ) -> Optional[PurchaseOrder]:
-        order_name = payload.get("order_no")
+        order_name = (order_no or "").strip()
         if not order_name:
-            raise ValueError("ERPNext 需要单据名（order_no）才能更新，不支持纯数字 ID")
+            # ERPNext 的更新接口路径里就带着单据名，空串会拼出非法 URL 并抛 404，
+            # 提前抛 ValueError 让工具层回一句人话。
+            raise ValueError("更新采购单必须提供订单号 order_no")
         doc: Dict[str, Any] = {}
         if "lines" in payload:
             doc["items"] = [
@@ -693,11 +690,13 @@ class ERPNextAdapter(ErpAdapter):
         status: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
     ) -> Page:
         filters: List[List[Any]] = []
         if order_no:
             filters.append(["name", "like", f"%{order_no}%"])
+        if supplier_code:
+            filters.append(["supplier", "=", supplier_code.strip()])
         if start_date:
             filters.append(["transaction_date", ">=", start_date])
         if end_date:
@@ -716,18 +715,19 @@ class ERPNextAdapter(ErpAdapter):
         orders = [self._to_order(row) for row in rows]
         if status:
             orders = [o for o in orders if o.status == status]
-        if supplier_id is not None:
-            orders = [o for o in orders if o.supplier_id == supplier_id]
         total = await self._count("Purchase Order", filters or None)
         return Page(records=orders, total=total, current=current, size=size)
 
-    async def get_order(self, order_id: int) -> Optional[PurchaseOrder]:
-        # 同上：能用 order_no 时优先走自然键，这里仅作兼容
-        rows = await self._list("Purchase Order", ["name"], limit_page_length=1000)
-        for row in rows:
-            if stable_id("order", row.get("name") or "") == order_id:
-                return self._to_order(await self._get("Purchase Order", row["name"]))
-        return None
+    async def get_order(self, order_no: str) -> Optional[PurchaseOrder]:
+        name = (order_no or "").strip()
+        if not name:
+            return None
+        try:
+            return self._to_order(await self._get("Purchase Order", name))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return None
+            raise
 
     async def search_order_lines(
         self,
@@ -806,8 +806,8 @@ class ERPNextAdapter(ErpAdapter):
             "by_funding_source": by_funding,
         }
 
-    async def set_order_status(self, order_id: int, status: str) -> Optional[PurchaseOrder]:
-        order = await self.get_order(order_id)
+    async def set_order_status(self, order_no: str, status: str) -> Optional[PurchaseOrder]:
+        order = await self.get_order(order_no)
         if not order:
             return None
         if status == OrderStatus.APPROVED:

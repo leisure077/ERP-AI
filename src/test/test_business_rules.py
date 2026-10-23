@@ -110,7 +110,7 @@ class EngineConfigTests(unittest.TestCase):
         engine = BusinessRuleEngine.from_config()
         engine.enabled = False
         self.assertEqual(engine.active_rule_ids("order_create"), [])
-        self.assertEqual(run(engine.evaluate("order_create", {"supplier_id": 1})), [])
+        self.assertEqual(run(engine.evaluate("order_create", {"supplier_code": "SUP001"})), [])
 
 
 class HazardLicenseRuleTests(unittest.TestCase):
@@ -142,7 +142,7 @@ class HazardLicenseRuleTests(unittest.TestCase):
         violations = run(
             self.engine.evaluate(
                 "order_create",
-                {"supplier_id": supplier.id, "lines": [{"sku": item.sku, "quantity": 1}]},
+                {"supplier_code": supplier.code, "lines": [{"sku": item.sku, "quantity": 1}]},
             )
         )
         self.assertEqual(len(violations), 1)
@@ -160,7 +160,7 @@ class HazardLicenseRuleTests(unittest.TestCase):
                 violations = run(
                     self.engine.evaluate(
                         "order_create",
-                        {"supplier_id": supplier.id, "lines": [{"sku": item.sku, "quantity": 1}]},
+                        {"supplier_code": supplier.code, "lines": [{"sku": item.sku, "quantity": 1}]},
                     )
                 )
                 self.assertEqual(violations, [])
@@ -177,7 +177,7 @@ class HazardLicenseRuleTests(unittest.TestCase):
                 violations = run(
                     self.engine.evaluate(
                         "order_create",
-                        {"supplier_id": supplier.id, "lines": [{"sku": item.sku, "quantity": 1}]},
+                        {"supplier_code": supplier.code, "lines": [{"sku": item.sku, "quantity": 1}]},
                     )
                 )
                 # 非危化品不受危化资质约束（重复采购规则可能给出 warn，允许存在）
@@ -237,13 +237,13 @@ class DuplicatePurchaseRuleTests(unittest.TestCase):
     def test_warns_when_order_in_flight(self):
         run(
             self.adapter.create_order(
-                {"supplier_id": self.item.supplier_id, "lines": [{"sku": self.item.sku, "quantity": 1}]}
+                {"supplier_code": self.item.supplier_code, "lines": [{"sku": self.item.sku, "quantity": 1}]}
             )
         )
         violations = run(
             self.engine.evaluate(
                 "order_create",
-                {"supplier_id": self.item.supplier_id, "lines": [{"sku": self.item.sku, "quantity": 1}]},
+                {"supplier_code": self.item.supplier_code, "lines": [{"sku": self.item.sku, "quantity": 1}]},
             )
         )
         dup = [v for v in violations if v.rule_id == "duplicate_purchase_window"]
@@ -255,7 +255,7 @@ class DuplicatePurchaseRuleTests(unittest.TestCase):
         violations = run(
             self.engine.evaluate(
                 "order_create",
-                {"supplier_id": self.item.supplier_id, "lines": [{"sku": self.item.sku, "quantity": 1}]},
+                {"supplier_code": self.item.supplier_code, "lines": [{"sku": self.item.sku, "quantity": 1}]},
             )
         )
         self.assertEqual([v for v in violations if v.rule_id == "duplicate_purchase_window"], [])
@@ -272,13 +272,13 @@ class FailOpenTests(unittest.TestCase):
 
     def test_rule_exception_becomes_visible_warning(self):
         class BrokenAdapter(MockAdapter):
-            async def get_supplier(self, supplier_id):
+            async def get_supplier(self, supplier_code):
                 raise RuntimeError("adapter down")
 
         set_adapter(BrokenAdapter())
         engine = BusinessRuleEngine.from_config()
         violations = run(
-            engine.evaluate("order_create", {"supplier_id": 1, "lines": [{"sku": "R0103", "quantity": 1}]})
+            engine.evaluate("order_create", {"supplier_code": "SUP001", "lines": [{"sku": "R0103", "quantity": 1}]})
         )
         self.assertTrue(violations)
         self.assertEqual(violations[0].severity, SEVERITY_WARN)
@@ -328,10 +328,10 @@ class MiddlewareTests(unittest.TestCase):
         supplier, item = picked
         run(
             self.adapter.create_order(
-                {"supplier_id": supplier.id, "lines": [{"sku": item.sku, "quantity": 1}]}
+                {"supplier_code": supplier.code, "lines": [{"sku": item.sku, "quantity": 1}]}
             )
         )
-        request = _Request("order_create", {"supplier_id": supplier.id, "lines": [{"sku": item.sku, "quantity": 1}]})
+        request = _Request("order_create", {"supplier_code": supplier.code, "lines": [{"sku": item.sku, "quantity": 1}]})
         result = run(self.middleware.awrap_tool_call(request, self._handler('{"ok": true}')))
         self.assertEqual(self.calls, ["order_create"], "warn 不应阻止工具执行")
         self.assertIn('{"ok": true}', result.content)
@@ -343,19 +343,19 @@ class MiddlewareTests(unittest.TestCase):
         item = self.adapter.consumables[0]
         run(
             self.adapter.create_order(
-                {"supplier_id": item.supplier_id, "lines": [{"sku": item.sku, "quantity": 1}]}
+                {"supplier_code": item.supplier_code, "lines": [{"sku": item.sku, "quantity": 1}]}
             )
         )
         violations = run(
             self.middleware.engine.evaluate(
                 "order_create",
-                {"supplier_id": item.supplier_id, "lines": [{"sku": item.sku, "quantity": 1}]},
+                {"supplier_code": item.supplier_code, "lines": [{"sku": item.sku, "quantity": 1}]},
             )
         )
         severities = {v.severity for v in violations}
         if severities != {SEVERITY_BLOCK, SEVERITY_WARN}:
             self.skipTest("该样本未同时命中两类规则")
-        request = _Request("order_create", {"supplier_id": item.supplier_id, "lines": [{"sku": item.sku, "quantity": 1}]})
+        request = _Request("order_create", {"supplier_code": item.supplier_code, "lines": [{"sku": item.sku, "quantity": 1}]})
         result = run(self.middleware.awrap_tool_call(request, self._handler("should-not-run")))
         self.assertEqual(self.calls, [])
         self.assertEqual(result.status, "error")

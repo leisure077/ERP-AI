@@ -145,6 +145,7 @@ class Consumable:
     safety_stock: int  # 安全库存
     supplier_id: int
     supplier_name: str = ""
+    supplier_code: str = ""  # 供应商编码，工具入参与引用锚点都用它，不用 supplier_id
     cas_no: Optional[str] = None
     purity: Optional[str] = None  # 纯度，如 ≥99.5%
     grade: Optional[str] = None  # 级别：AR / GR / 色谱纯 / 分子生物学级
@@ -165,6 +166,7 @@ class Consumable:
             "safety_stock": self.safety_stock,
             "supplier_id": self.supplier_id,
             "supplier_name": self.supplier_name,
+            "supplier_code": self.supplier_code,
             "cas_no": self.cas_no,
             "purity": self.purity,
             "grade": self.grade,
@@ -260,6 +262,7 @@ class PurchaseOrder:
     project_code: Optional[str] = None  # 课题编号，实验室场景的经费归属
     funding_source: Optional[str] = None  # 经费来源
     remark: Optional[str] = None
+    supplier_code: str = ""  # 供应商编码，工具入参用它，不用 supplier_id
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -267,6 +270,7 @@ class PurchaseOrder:
             "order_no": self.order_no,
             "supplier_id": self.supplier_id,
             "supplier_name": self.supplier_name,
+            "supplier_code": self.supplier_code,
             "lines": [line.to_dict() for line in self.lines],
             "total_amount": round(self.total_amount, 2),
             "status": self.status,

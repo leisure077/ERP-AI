@@ -150,7 +150,7 @@ class OverdueOrderTests(unittest.TestCase):
     def _order(self, expected_date, status):
         return run(
             self.adapter.create_order({
-                "supplier_id": 1,
+                "supplier_code": "S001",
                 "lines": [{"sku": "T0001", "quantity": 1}],
                 "expected_date": expected_date,
                 "status": status,

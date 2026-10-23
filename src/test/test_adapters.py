@@ -172,7 +172,7 @@ class TestMockAdapterWrite(unittest.TestCase):
         order = run(
             self.adapter.create_order(
                 {
-                    "supplier_id": item.supplier_id,
+                    "supplier_code": item.supplier_code,
                     "lines": [{"sku": item.sku, "quantity": 5}],
                     "project_code": "KT-2026-014",
                 }
@@ -187,18 +187,20 @@ class TestMockAdapterWrite(unittest.TestCase):
         with self.assertRaises(KeyError):
             run(
                 self.adapter.create_order(
-                    {"supplier_id": 1, "lines": [{"sku": "NOT-EXIST", "quantity": 1}]}
+                    {"supplier_code": "SUP001", "lines": [{"sku": "NOT-EXIST", "quantity": 1}]}
                 )
             )
 
     def test_set_order_status_validates(self):
+        order_no = self.adapter.orders[0].order_no
         with self.assertRaises(ValueError):
-            run(self.adapter.set_order_status(1, "不知道的状态"))
+            run(self.adapter.set_order_status(order_no, "不知道的状态"))
 
     def test_set_order_status_roundtrip(self):
-        order = run(self.adapter.set_order_status(1, OrderStatus.APPROVED))
+        order_no = self.adapter.orders[0].order_no
+        order = run(self.adapter.set_order_status(order_no, OrderStatus.APPROVED))
         self.assertEqual(order.status, OrderStatus.APPROVED)
-        again = run(self.adapter.get_order(1))
+        again = run(self.adapter.get_order(order_no))
         self.assertEqual(again.status, OrderStatus.APPROVED)
 
     def test_issue_stock_fifo_by_expiry(self):
@@ -230,7 +232,7 @@ class TestMockAdapterWrite(unittest.TestCase):
         item = self.adapter.consumables[0]
         run(
             self.adapter.create_order(
-                {"supplier_id": item.supplier_id, "lines": [{"sku": item.sku, "quantity": 1}]}
+                {"supplier_code": item.supplier_code, "lines": [{"sku": item.sku, "quantity": 1}]}
             )
         )
         self.assertEqual(len(other.orders), 45)
@@ -301,6 +303,7 @@ class TestToolContract(unittest.TestCase):
         "safety_stock",
         "supplier_id",
         "supplier_name",
+        "supplier_code",
         "cas_no",
         "purity",
         "grade",
@@ -428,6 +431,23 @@ class TestToolContract(unittest.TestCase):
         )
         self.assertEqual(before["cheapest"]["sku"], after["cheapest"]["sku"])
         self.assertEqual(before["price_spread_pct"], after["price_spread_pct"])
+
+    def test_no_integer_id_as_tool_input(self):
+        """回归守卫：任何工具入参都不允许再出现整型主键。
+
+        为什么单独立这条：入参改自然键是一次性动作，但后续新增工具很容易
+        顺手再写 supplier_id——一旦回潮，工具口径与 citation 口径（code / sku /
+        order_no）就重新分叉，而且不会报错，只会让模型偶尔查空。
+        """
+        forbidden = {"supplier_id", "order_id", "item_id", "lot_id", "consumable_id"}
+        tools = run(self._mcp.list_tools())
+        offenders = {}
+        for tool in tools:
+            props = set((tool.parameters or {}).get("properties", {}))
+            hit = props & forbidden
+            if hit:
+                offenders[tool.name] = sorted(hit)
+        self.assertEqual(offenders, {}, f"这些工具仍在用整型 id 作入参: {offenders}")
 
 
 if __name__ == "__main__":

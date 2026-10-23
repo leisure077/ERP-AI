@@ -323,6 +323,15 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ## 评测现状
 
+> ⚠️ **下面两组跑分数字对应的是"自然键迁移之前"的工具契约（2026-10-23 早些时候）。**
+> 迁移把 `order_create` / `order_get` / `supplier_get` 等 10 个入参从整型 id 改成了
+> `supplier_code` / `order_no`，12 条用例的提示也随之从"供应商ID=201"改成"供应商编码=…"，
+> 数据集指纹因此变化（`31a347b7…` → `e2b98b5d…`），**旧跑分不能直接描述当前代码**。
+>
+> 重跑在 2026-10-23 09:46 中途被 DeepSeek 的 `429` 限流打断（18 条里前 10 条正常，
+> 后 8 条全部 `APIStatusError`）。按"不把限流算成模型失败"的口径，这批结果作废，
+> 数字待重跑后更新。**在更新前，请勿把这些数字当作当前状态。**
+
 评测分两块真实 API 跑分（2026-10-23，DeepSeek `deepseek-flash`）+ 一组离线回归：
 
 ### 业务验收（`evals/business`，45 条）
@@ -357,10 +366,10 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-共 **220 项**：
+共 **221 项**：
 
 ```bash
-python -m unittest src.test.test_adapters              # 33  防腐层与工具契约
+python -m unittest src.test.test_adapters              # 34  防腐层与工具契约
 python -m unittest src.test.test_erpnext_ids           # 8   ERPNext id 跨进程稳定性
 python -m unittest src.test.test_business_rules        # 21  业务规则引擎
 python -m unittest src.test.test_business_eval         # 16  业务评测样本与判定器

@@ -47,7 +47,7 @@ def register_order_tools(mcp: FastMCP):
 
     @mcp.tool()
     async def order_create(
-        supplier_id: int,
+        supplier_code: str,
         lines: List[OrderLineInput],
         project_code: Optional[str] = None,
         funding_source: Optional[str] = None,
@@ -57,7 +57,7 @@ def register_order_tools(mcp: FastMCP):
         """创建采购单。订单号由系统自动生成，不需要也不应该由调用方编造。
 
         Args:
-            supplier_id: 供应商 ID（必填）
+            supplier_code: 供应商编码（必填），形如 SUP001
             lines: 明细行列表（必填，至少一行）。每行含 sku、quantity、unit_price(可选)
             project_code: 课题编号，例如 KT-2026-014
             funding_source: 经费来源，例如 国家自然科学基金
@@ -79,7 +79,7 @@ def register_order_tools(mcp: FastMCP):
         try:
             order = await adapter.create_order(
                 {
-                    "supplier_id": supplier_id,
+                    "supplier_code": supplier_code,
                     "lines": _line_payload(lines),
                     "project_code": project_code,
                     "funding_source": funding_source,
@@ -93,7 +93,7 @@ def register_order_tools(mcp: FastMCP):
 
     @mcp.tool()
     async def order_update(
-        order_id: int,
+        order_no: str,
         lines: Optional[List[OrderLineInput]] = None,
         project_code: Optional[str] = None,
         funding_source: Optional[str] = None,
@@ -105,7 +105,7 @@ def register_order_tools(mcp: FastMCP):
         只改内容，不改状态。状态流转请用 order_set_status。
 
         Args:
-            order_id: 采购单 ID（必填）
+            order_no: 采购单号（必填），形如 PO0046
             lines: 新的明细行列表。传入即整体替换原明细
             project_code: 课题编号
             funding_source: 经费来源
@@ -132,11 +132,11 @@ def register_order_tools(mcp: FastMCP):
 
         adapter = get_adapter()
         try:
-            order = await adapter.update_order(order_id, payload)
+            order = await adapter.update_order(order_no, payload)
         except (KeyError, ValueError) as exc:
             return _err(str(exc))
         if not order:
-            return _err(f"未找到采购单: {order_id}")
+            return _err(f"未找到采购单: {order_no}")
         return _ok(order.to_dict())
 
     @mcp.tool()
@@ -147,7 +147,7 @@ def register_order_tools(mcp: FastMCP):
         status: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
     ) -> str:
         """分页查询采购单列表，按创建日期倒序。
 
@@ -160,7 +160,7 @@ def register_order_tools(mcp: FastMCP):
                 注意是语义字符串，不是数字
             start_date: 创建日期起，yyyy-MM-dd
             end_date: 创建日期止，yyyy-MM-dd
-            supplier_id: 供应商 ID（可选）
+            supplier_code: 供应商编码（可选），形如 SUP001
 
         Returns:
             {"records": [采购单对象], "total": n, "current": c, "size": s,
@@ -176,39 +176,28 @@ def register_order_tools(mcp: FastMCP):
             status=status,
             start_date=start_date,
             end_date=end_date,
-            supplier_id=supplier_id,
+            supplier_code=supplier_code,
         )
         return _ok(page.to_dict())
 
     @mcp.tool()
-    async def order_get(
-        order_id: Optional[int] = None,
-        order_no: Optional[str] = None,
-    ) -> str:
-        """按订单 ID 或订单号获取采购单详情（含明细行）。二者至少提供一个。
+    async def order_get(order_no: str) -> str:
+        """按订单号获取采购单详情（含明细行）。
 
         Args:
-            order_id: 采购单 ID
-            order_no: 订单号，例如 PO0046
+            order_no: 订单号，例如 PO0046。用 order_page 查不到单号时先搜一下。
 
         Returns:
             采购单对象（含 lines 明细）
         """
-        if order_id is None and not order_no:
-            return _err("必须提供 order_id 或 order_no 之一")
+        if not (order_no or "").strip():
+            return _err("必须提供订单号 order_no")
 
         adapter = get_adapter()
-        if order_id is not None:
-            order = await adapter.get_order(order_id)
-            if not order:
-                return _err(f"未找到采购单 ID: {order_id}")
-            return _ok(order.to_dict())
-
-        page = await adapter.page_orders(order_no=order_no, size=200)
-        exact = [o for o in page.records if o.order_no == order_no]
-        if not exact:
+        order = await adapter.get_order(order_no.strip())
+        if not order:
             return _err(f"未找到订单号: {order_no}")
-        return _ok(exact[0].to_dict())
+        return _ok(order.to_dict())
 
     @mcp.tool()
     async def order_search_lines(
@@ -255,13 +244,13 @@ def register_order_tools(mcp: FastMCP):
         return _ok(stats)
 
     @mcp.tool()
-    async def order_set_status(order_id: int, status: str) -> str:
+    async def order_set_status(order_no: str, status: str) -> str:
         """流转采购单状态。此操作影响单据生命周期，需人工审批。
 
         只改状态，不改内容。修改明细请用 order_update。
 
         Args:
-            order_id: 采购单 ID
+            order_no: 采购单号，形如 PO0046
             status: 目标状态：draft、pending、approved、shipped、
                 received、completed、cancelled
 
@@ -272,9 +261,9 @@ def register_order_tools(mcp: FastMCP):
             return _err(f"status 只能是 {list(OrderStatus.ALL)} 之一，收到: {status}")
         adapter = get_adapter()
         try:
-            order = await adapter.set_order_status(order_id, status)
+            order = await adapter.set_order_status(order_no, status)
         except (KeyError, ValueError) as exc:
             return _err(str(exc))
         if not order:
-            return _err(f"未找到采购单: {order_id}")
+            return _err(f"未找到采购单: {order_no}")
         return _ok(order.to_dict())

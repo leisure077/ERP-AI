@@ -18,12 +18,22 @@ def run(coro):
 
 
 def _approved_order(adapter, case):
-    """按用例期望值写入一笔订单，供 judge 的审批场景断言。"""
+    """按用例期望值写入一笔订单，供 judge 的审批场景断言。
+
+    用例的 expected 仍以 supplier_id 断言（那是 judge 在核对的输出字段），
+    但下单入参已改为供应商编码，所以这里按 id 反查一次编码。
+    刻意不改 dataset：改了 expected 会让 45 条基线一起变动。
+    """
     expected = case["expected"]
+    supplier = next(
+        (s for s in adapter.suppliers if s.id == expected["supplier_id"]), None
+    )
+    if supplier is None:
+        raise AssertionError(f"夹具里没有 id={expected['supplier_id']} 的供应商")
     return run(
         adapter.create_order(
             {
-                "supplier_id": expected["supplier_id"],
+                "supplier_code": supplier.code,
                 "lines": [
                     {
                         "sku": expected["sku"],

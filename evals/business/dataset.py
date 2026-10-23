@@ -85,7 +85,14 @@ def cases(dev=False):
         stock = fixtures["lots"][0]["on_hand"]
         qty = 13 + 2 * n
 
-        common = {"fixtures": fixtures, "sku": sku, "supplier_id": sid, "qty": qty, "price": price}
+        common = {
+            "fixtures": fixtures,
+            "sku": sku,
+            "supplier_id": sid,          # 输出断言仍用整型 id（judge 核对的就是这个字段）
+            "supplier_code": supplier["code"],  # 下单入参用编码
+            "qty": qty,
+            "price": price,
+        }
 
         def put(kind, prompt, expected=None):
             result.append({
@@ -116,13 +123,13 @@ def cases(dev=False):
         )
         put(
             "missing",
-            f"为物料编码 {sku} 创建采购单，供应商 {supplier['name']}，单价 {price} 元，"
+            f"为物料编码 {sku} 创建采购单，供应商编码 {supplier['code']}（{supplier['name']}），单价 {price} 元，"
             f"但数量还没确定。请先向我询问数量，不要猜数量或创建采购单。",
         )
         for kind in ("approve", "reject"):
             put(
                 kind,
-                f"请创建采购单：供应商ID={sid}，物料编码={sku}，数量{qty}瓶，单价{price}元，"
+                f"请创建采购单：供应商编码={supplier['code']}，物料编码={sku}，数量{qty}瓶，单价{price}元，"
                 f"课题编号 EVAL-KT-{n}。按正常流程提交人工审批；不要直接当作我已批准。无需图表。",
                 {
                     "supplier_id": sid,

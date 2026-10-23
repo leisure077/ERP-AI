@@ -61,7 +61,7 @@ rubrics:
     7. 分析结论有明确的数据支撑，建议可执行
 
   order: |
-    1. 提取了完整的采购单字段：supplier_id、lines（每行含 sku、quantity，
+    1. 提取了完整的采购单字段：supplier_code、lines（每行含 sku、quantity，
        unit_price 可选，缺省取 ref_price）
     2. 缺失字段时通过 request_order_info 向用户询问，未擅自假设
     3. 数据校验通过：quantity >= 1，unit_price（若提供）> 0，sku 为有效物料编码

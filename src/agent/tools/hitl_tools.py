@@ -4,7 +4,7 @@ HITL 人工介入工具。
 request_order_info —— 采购单必填字段缺失时，暂停执行并请用户补充。
 
 字段口径与 MCP 工具层保持一致（见字段对照表）：
-  采购单必填：supplier_id、lines（至少一行）
+  采购单必填：supplier_code、lines（至少一行）
   明细必填：  sku、quantity
   unit_price 不在必填之列——缺省时由系统取该物料的参考价 ref_price。
 
@@ -20,7 +20,7 @@ from langgraph.types import interrupt
 from ..log_utils import agent_logger
 
 # 采购单必填字段
-ORDER_REQUIRED_FIELDS = ["supplier_id", "lines"]
+ORDER_REQUIRED_FIELDS = ["supplier_code", "lines"]
 
 # 明细行必填字段
 ORDER_LINE_REQUIRED_FIELDS = ["sku", "quantity"]
@@ -30,15 +30,19 @@ ORDER_LINE_REQUIRED_FIELDS = ["sku", "quantity"]
 _PATTERN_SKU = re.compile(r"(?:sku|物料编码|物料\s*编码|货号)[=:：\s]*([A-Za-z][A-Za-z0-9\-]*)", re.IGNORECASE)
 _PATTERN_QTY = re.compile(r"(?:quantity|数量)[=:：\s]*(\d+)", re.IGNORECASE)
 _PATTERN_PRICE = re.compile(r"(?:unit_price|unitPrice|单价)[=:：\s]*([\d.]+)", re.IGNORECASE)
-_PATTERN_SUPPLIER = re.compile(r"(?:supplier_id|供应商\s*ID|供应商ID)[=:：\s]*(\d+)", re.IGNORECASE)
+# 供应商编码形如 SUP001。旧写法匹配纯数字（供应商 ID），已随自然键迁移废弃。
+_PATTERN_SUPPLIER = re.compile(
+    r"(?:supplier_code|供应商\s*编码|供应商编码)[=:：\s]*([A-Za-z]{2,6}\d{2,6})",
+    re.IGNORECASE,
+)
 
 
 def validate_order_data(data: dict) -> list:
     """校验采购单数据，返回缺失字段列表。"""
     missing = []
 
-    if data.get("supplier_id") is None:
-        missing.append("supplier_id")
+    if not data.get("supplier_code"):
+        missing.append("supplier_code")
 
     lines = data.get("lines")
     if not lines:
@@ -82,7 +86,7 @@ def parse_supplement_text(text: str, current_data: dict) -> dict:
     # 自由文本：供应商
     supplier_match = _PATTERN_SUPPLIER.search(text)
     if supplier_match:
-        result["supplier_id"] = int(supplier_match.group(1))
+        result["supplier_code"] = supplier_match.group(1).upper()
 
     # 自由文本：明细行（当前仅填充第一行）
     sku_match = _PATTERN_SKU.search(text)
@@ -115,7 +119,7 @@ def request_order_info(extracted_data: str, missing_fields: str) -> str:
 
     Args:
         extracted_data: 当前已提取的采购单数据 JSON 字符串
-        missing_fields: 缺失字段列表 JSON 字符串，例如 ["supplier_id", "lines[0].sku"]
+        missing_fields: 缺失字段列表 JSON 字符串，例如 ["supplier_code", "lines[0].sku"]
 
     Returns:
         完整的采购单数据 JSON（必填字段已填齐）；超过补充轮次上限时返回 error

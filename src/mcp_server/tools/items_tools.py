@@ -48,7 +48,7 @@ def register_item_tools(mcp: FastMCP):
         category: Optional[str] = None,
         brand: Optional[str] = None,
         storage: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
         hazard_only: bool = False,
     ) -> str:
         """分页查询试剂 / 耗材列表。
@@ -60,7 +60,7 @@ def register_item_tools(mcp: FastMCP):
             category: 分类（可选）：试剂、耗材、防护用品、仪器配件
             brand: 品牌关键字（可选）
             storage: 存储条件（可选）：ambient=常温、chilled=2~8℃、frozen=-20℃、ultra=-80℃
-            supplier_id: 供应商 ID（可选）
+            supplier_code: 供应商编码（可选），形如 SUP001
             hazard_only: 仅返回危化品，默认 false
 
         Returns:
@@ -76,7 +76,7 @@ def register_item_tools(mcp: FastMCP):
             category=category,
             brand=brand,
             storage=storage,
-            supplier_id=supplier_id,
+            supplier_code=supplier_code,
             hazard_only=hazard_only,
         )
         return _ok(page.to_dict())
@@ -99,24 +99,24 @@ def register_item_tools(mcp: FastMCP):
         return _ok(item.to_dict())
 
     @mcp.tool()
-    async def item_by_supplier(supplier_id: int, limit: int = 50) -> str:
+    async def item_by_supplier(supplier_code: str, limit: int = 50) -> str:
         """列出某供应商供应的全部试剂 / 耗材。
 
         Args:
-            supplier_id: 供应商 ID
+            supplier_code: 供应商编码，形如 SUP001
             limit: 返回条数上限，默认 50
 
         Returns:
             {"total": 数量, "records": [耗材对象]}
         """
         adapter = get_adapter()
-        rows = await adapter.list_consumables_by_supplier(supplier_id, limit=limit)
+        rows = await adapter.list_consumables_by_supplier(supplier_code, limit=limit)
         return _ok({"total": len(rows), "records": [c.to_dict() for c in rows]})
 
     @mcp.tool()
     async def item_create(
         name: str,
-        supplier_id: int,
+        supplier_code: str,
         ref_price: float,
         sku: Optional[str] = None,
         category: Optional[str] = None,
@@ -135,7 +135,7 @@ def register_item_tools(mcp: FastMCP):
 
         Args:
             name: 名称（必填），例如"甲醇"
-            supplier_id: 默认供应商 ID（必填）
+            supplier_code: 默认供应商编码（必填），形如 SUP001
             ref_price: 参考单价，单位元（必填）
             sku: 物料编码，缺省自动生成
             category: 分类：试剂、耗材、防护用品、仪器配件
@@ -174,7 +174,7 @@ def register_item_tools(mcp: FastMCP):
                     "unit": unit,
                     "ref_price": ref_price,
                     "safety_stock": safety_stock,
-                    "supplier_id": supplier_id,
+                    "supplier_code": supplier_code,
                     "cas_no": cas_no,
                     "purity": purity,
                     "grade": grade,

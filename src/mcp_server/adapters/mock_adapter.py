@@ -50,9 +50,11 @@ class MockAdapter(ErpAdapter):
         self._next_order_id: int = data["next_order_id"]
         self._next_lot_id: int = max(lot.id for lot in self.lots) + 1
 
-        self._supplier_index = {s.id: s for s in self.suppliers}
+        # 主索引一律用自然键：code / sku。整型 id 只作为展示字段保留，
+        # 不再有任何查询路径依赖它 —— 否则换上游系统或换派生算法就会断。
+        self._supplier_index = {s.code: s for s in self.suppliers}
         self._sku_index = {c.sku: c for c in self.consumables}
-        self._id_index = {c.id: c for c in self.consumables}
+        self._order_index = {o.order_no: o for o in self.orders}
 
     # ------------------------------------------------------------------
     # 内部工具
@@ -124,8 +126,8 @@ class MockAdapter(ErpAdapter):
             items = [s for s in items if (s.credit_rating or "").upper() == credit_rating.upper()]
         return self._paginate(items, current, size)
 
-    async def get_supplier(self, supplier_id: int) -> Optional[Supplier]:
-        return self._supplier_index.get(supplier_id)
+    async def get_supplier(self, supplier_code: str) -> Optional[Supplier]:
+        return self._supplier_index.get((supplier_code or "").strip().upper())
 
     async def create_supplier(self, payload: Dict[str, Any]) -> Supplier:
         new_id = max(s.id for s in self.suppliers) + 1
@@ -143,11 +145,11 @@ class MockAdapter(ErpAdapter):
             authorized_brands=list(payload.get("authorized_brands") or []),
         )
         self.suppliers.append(supplier)
-        self._supplier_index[supplier.id] = supplier
+        self._supplier_index[supplier.code] = supplier
         return supplier
 
-    async def set_supplier_status(self, supplier_id: int, status: str) -> Optional[Supplier]:
-        supplier = self._supplier_index.get(supplier_id)
+    async def set_supplier_status(self, supplier_code: str, status: str) -> Optional[Supplier]:
+        supplier = self._supplier_index.get((supplier_code or "").strip().upper())
         if not supplier:
             return None
         supplier.status = status
@@ -169,7 +171,7 @@ class MockAdapter(ErpAdapter):
         category: Optional[str] = None,
         brand: Optional[str] = None,
         storage: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
         hazard_only: bool = False,
     ) -> Page:
         items = list(self.consumables)
@@ -182,22 +184,21 @@ class MockAdapter(ErpAdapter):
             items = [c for c in items if needle in c.brand.lower()]
         if storage:
             items = [c for c in items if c.storage == storage]
-        if supplier_id is not None:
-            items = [c for c in items if c.supplier_id == supplier_id]
+        if supplier_code:
+            code = supplier_code.strip().upper()
+            items = [c for c in items if c.supplier_code == code]
         if hazard_only:
             items = [c for c in items if c.hazard_class is not None]
         return self._paginate(items, current, size)
-
-    async def get_consumable(self, consumable_id: int) -> Optional[Consumable]:
-        return self._id_index.get(consumable_id)
 
     async def get_consumable_by_sku(self, sku: str) -> Optional[Consumable]:
         return self._sku_index.get(sku)
 
     async def list_consumables_by_supplier(
-        self, supplier_id: int, limit: int = 50
+        self, supplier_code: str, limit: int = 50
     ) -> List[Consumable]:
-        hits = [c for c in self.consumables if c.supplier_id == supplier_id]
+        code = (supplier_code or "").strip().upper()
+        hits = [c for c in self.consumables if c.supplier_code == code]
         return hits[:limit]
 
     async def create_consumable(self, payload: Dict[str, Any]) -> Consumable:
@@ -206,7 +207,10 @@ class MockAdapter(ErpAdapter):
         if sku in self._sku_index:
             raise ValueError(f"物料编码已存在: {sku}")
 
-        supplier = self._supplier_index.get(payload.get("supplier_id") or 0)
+        supplier_code = (payload.get("supplier_code") or "").strip().upper()
+        supplier = self._supplier_index.get(supplier_code)
+        if supplier_code and not supplier:
+            raise ValueError(f"供应商编码不存在: {supplier_code}")
         item = Consumable(
             id=new_id,
             sku=sku,
@@ -218,8 +222,9 @@ class MockAdapter(ErpAdapter):
             unit=payload.get("unit") or "件",
             ref_price=float(payload.get("ref_price") or 0.0),
             safety_stock=int(payload.get("safety_stock") or 0),
-            supplier_id=payload.get("supplier_id") or 0,
+            supplier_id=supplier.id if supplier else 0,
             supplier_name=supplier.name if supplier else "",
+            supplier_code=supplier_code,
             cas_no=payload.get("cas_no"),
             purity=payload.get("purity"),
             grade=payload.get("grade"),
@@ -228,7 +233,6 @@ class MockAdapter(ErpAdapter):
         )
         self.consumables.append(item)
         self._sku_index[item.sku] = item
-        self._id_index[item.id] = item
         return item
 
     # ------------------------------------------------------------------
@@ -391,9 +395,10 @@ class MockAdapter(ErpAdapter):
     # ------------------------------------------------------------------
 
     async def create_order(self, payload: Dict[str, Any]) -> PurchaseOrder:
-        supplier = self._supplier_index.get(payload["supplier_id"])
+        supplier_code = (payload.get("supplier_code") or "").strip().upper()
+        supplier = self._supplier_index.get(supplier_code)
         if not supplier:
-            raise KeyError(f"未知供应商: {payload.get('supplier_id')}")
+            raise KeyError(f"未知供应商编码: {supplier_code or '(未提供)'}")
 
         lines: List[OrderLine] = []
         for raw in payload.get("lines") or []:
@@ -416,6 +421,7 @@ class MockAdapter(ErpAdapter):
             order_no=payload.get("order_no") or f"PO{self._next_order_id:05d}",
             supplier_id=supplier.id,
             supplier_name=supplier.name,
+            supplier_code=supplier.code,
             lines=lines,
             total_amount=round(sum(line.amount() for line in lines), 2),
             status=payload.get("status") or OrderStatus.PENDING,
@@ -427,12 +433,13 @@ class MockAdapter(ErpAdapter):
         )
         self._next_order_id += 1
         self.orders.append(order)
+        self._order_index[order.order_no] = order
         return order
 
     async def update_order(
-        self, order_id: int, payload: Dict[str, Any]
+        self, order_no: str, payload: Dict[str, Any]
     ) -> Optional[PurchaseOrder]:
-        order = self._find_order(order_id)
+        order = self._find_order(order_no)
         if not order:
             return None
 
@@ -453,9 +460,20 @@ class MockAdapter(ErpAdapter):
             order.lines = lines
             order.total_amount = round(sum(line.amount() for line in lines), 2)
 
-        for field_name in ("project_code", "funding_source", "remark", "expected_date", "supplier_id"):
+        for field_name in ("project_code", "funding_source", "remark", "expected_date"):
             if field_name in payload:
                 setattr(order, field_name, payload[field_name])
+
+        # 换供应商要连带刷新 id / 名称 / 编码三个字段，否则会出现
+        # supplier_code 是新供应商、supplier_id 还是旧供应商的不一致状态。
+        if payload.get("supplier_code"):
+            code = str(payload["supplier_code"]).strip().upper()
+            supplier = self._supplier_index.get(code)
+            if not supplier:
+                raise KeyError(f"未知供应商编码: {code}")
+            order.supplier_id = supplier.id
+            order.supplier_name = supplier.name
+            order.supplier_code = supplier.code
         return order
 
     async def page_orders(
@@ -466,7 +484,7 @@ class MockAdapter(ErpAdapter):
         status: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        supplier_id: Optional[int] = None,
+        supplier_code: Optional[str] = None,
     ) -> Page:
         items = list(self.orders)
         if order_no:
@@ -478,13 +496,14 @@ class MockAdapter(ErpAdapter):
             items = [o for o in items if o.created_at >= start_date]
         if end_date:
             items = [o for o in items if o.created_at <= end_date]
-        if supplier_id is not None:
-            items = [o for o in items if o.supplier_id == supplier_id]
+        if supplier_code:
+            code = supplier_code.strip().upper()
+            items = [o for o in items if o.supplier_code == code]
         items.sort(key=lambda o: o.created_at, reverse=True)
         return self._paginate(items, current, size)
 
-    async def get_order(self, order_id: int) -> Optional[PurchaseOrder]:
-        return self._find_order(order_id)
+    async def get_order(self, order_no: str) -> Optional[PurchaseOrder]:
+        return self._find_order(order_no)
 
     async def search_order_lines(
         self,
@@ -550,10 +569,10 @@ class MockAdapter(ErpAdapter):
             "by_funding_source": by_funding,
         }
 
-    async def set_order_status(self, order_id: int, status: str) -> Optional[PurchaseOrder]:
+    async def set_order_status(self, order_no: str, status: str) -> Optional[PurchaseOrder]:
         if status not in OrderStatus.ALL:
             raise ValueError(f"未知订单状态: {status}，可选值 {list(OrderStatus.ALL)}")
-        order = self._find_order(order_id)
+        order = self._find_order(order_no)
         if not order:
             return None
         order.status = status
@@ -563,11 +582,8 @@ class MockAdapter(ErpAdapter):
     # 私有辅助
     # ------------------------------------------------------------------
 
-    def _find_order(self, order_id: int) -> Optional[PurchaseOrder]:
-        for order in self.orders:
-            if order.id == order_id:
-                return order
-        return None
+    def _find_order(self, order_no: str) -> Optional[PurchaseOrder]:
+        return self._order_index.get((order_no or "").strip())
 
     @staticmethod
     def _default_warehouse(item: Consumable) -> str:

@@ -43,7 +43,7 @@
 - `order_create`: 创建采购单（需审批）。**订单号由系统生成，不要编造**
 - `order_update`: 修改明细/课题/经费（需审批），不改状态
 - `order_page`: 分页查询
-- `order_get`: 按 order_id 或 order_no 查详情
+- `order_get`: 按订单号 order_no 查详情（整型 order_id 已废弃，不要传）
 - `order_search_lines`: 检索历史采购明细
 - `order_statistics`: 采购统计（按状态、按经费来源）
 - `order_set_status`: 状态流转（需审批）
@@ -93,7 +93,7 @@ task(agent="procurement-order", prompt="
 任务: {具体采购单操作描述}
 
 要求:
-1. 必填 supplier_id 与 lines（每行 sku、quantity；unit_price 可选）
+1. 必填 supplier_code 与 lines（每行 sku、quantity；unit_price 可选）
 2. 信息不完整时使用 request_order_info 向用户询问
 3. 采购危化品时确认供应商具备危化品经营资质
 4. 提交后等待人工审批
