@@ -184,6 +184,34 @@ async def precompute_agent_context(
     )
 
 
+def _grader_model(model):
+    """让评审器改用"工具调用式"结构化输出，而不是 provider 原生 json_schema。
+
+    背景：DeepSeek 的模型档案标了 ``structured_output: True``，但它的
+    /chat/completions 只接受 ``response_format={"type": "json_object"}``；
+    传 ``json_schema`` 会直接 400（"This response_format type is unavailable now"）。
+    LangChain 的 agent factory 正是按 ``model.profile`` 决定走哪条路的，
+    所以把这项能力标记改成 False，它会退回 ToolStrategy —— 而工具调用是该模型
+    明确支持的。
+
+    不做这一步的后果不是报错，而是**评审器静默失效**：RubricMiddleware 吞掉异常，
+    review_decision 恒为 None，看上去"跑完了"，实际 Review 阶段从未执行。
+    """
+    profile = getattr(model, "profile", None)
+    if not isinstance(profile, dict) or not profile.get("structured_output"):
+        return model
+
+    downgraded = {**profile, "structured_output": False}
+    try:
+        return model.model_copy(update={"profile": downgraded})
+    except Exception:  # 不同版本可能不支持 model_copy，退化为就地修改
+        try:
+            object.__setattr__(model, "profile", downgraded)
+        except Exception:
+            agent_logger.warning("无法调整 grader 的 structured_output 能力标记")
+        return model
+
+
 def create_main_agent(
     user_context: Optional[ProcurementContext] = None,
     checkpointer=None,
@@ -215,7 +243,8 @@ def create_main_agent(
 
     # ===== 1. LLM =====
     llm = get_llm()
-    grader_llm = get_llm(thinking=False)
+    # grader 必须走"工具调用式"结构化输出，理由见 _grader_model 的注释
+    grader_llm = _grader_model(get_llm(thinking=False))
 
     # ===== 2. Backend - Manager + Stable Proxy + CompositeBackend =====
     # Manager 负责用户级领取/恢复/重建；Proxy 保持 Agent 已持有的后端引用稳定。

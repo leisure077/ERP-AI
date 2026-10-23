@@ -155,7 +155,13 @@ async def one(case):
             'error':error,'answer':output,'interrupts':interrupts,'erp_events':adapter.events,
             'orders':[order_view(o) for o in adapter.orders],
             'model_calls':usage.calls,'model_errors':usage.errors,'tool_calls':usage.tools,
-            'review_decision':state.get('review_decision'),'review_signals':state.get('_review_signals')}
+            'review_decision':state.get('review_decision'),'review_signals':state.get('_review_signals'),
+            # 评审是否真的执行过：只看 review_decision 会误判——
+            # 它由 ReviewExecutionGate 在执行信号存在时才写，简单只读用例本来就不会有。
+            # 这三个字段来自 RubricMiddleware 自身，能区分"没注入 rubric"与"注入了但没跑"。
+            'rubric_present':bool(state.get('rubric')),
+            'rubric_status':state.get('_rubric_status'),
+            'rubric_iterations':state.get('_rubric_iterations')}
     result.update(judge(case,adapter,output,interrupts,error))
     return result
 
@@ -181,7 +187,9 @@ async def run(args):
     else:data=cases(args.dev)
     if args.limit:data=data[:args.limit]
     out=Path(args.out);out.mkdir(parents=True,exist_ok=False)
-    (out/'dataset.json').write_text(json.dumps(data,ensure_ascii=False,indent=2))
+    # 全程显式 UTF-8：Windows 上 write_text/open 默认走本地编码（cp936），
+    # 写出来的 results.jsonl 在别的机器上按 UTF-8 读会直接解码失败。
+    (out/'dataset.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
     import hashlib
     meta={'dataset_sha256':fingerprint(data),'model':LLM_MODEL,'git_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
           'harness_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.glob('*.py')},
@@ -189,12 +197,12 @@ async def run(args):
           'router':'DeepSeek non-thinking; forced for reproducibility','deadline_seconds':180,'max_input_output_tokens_soft':1000000,
           'dev':args.dev,'planned_tasks':len(data),'extended':args.extended,'expiry':args.expiry,
           'case_design':'6 base + 6 extended + 3 expiry templates, 3 numeric variants each; not 45 independent business types'}
-    (out/'manifest.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2))
+    (out/'manifest.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
     rows=[]
     for case in data:
         r=await one(case);rows.append(r)
-        with (out/'results.jsonl').open('a') as f:f.write(json.dumps(r,ensure_ascii=False)+'\n')
-        report=summarize(rows);(out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+        with (out/'results.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps(r,ensure_ascii=False)+'\n')
+        report=summarize(rows);(out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         print(json.dumps({'id':r['id'],'passed':r['passed'],'seconds':r['seconds'],'error':r['error'],'checks':r['checks']},ensure_ascii=False),flush=True)
         if report['input_tokens']+report['output_tokens']>1000000:
             print('Token soft limit reached; remaining cases not run',flush=True);break
