@@ -1,0 +1,142 @@
+"""监听地址 / 回环绑定防回归测试。
+
+为什么必须从**源码文本**读，而不是 import 之后看模块属性：
+`server_config.MCP_HOST`、`agent.config.MCP_SERVER_URL` 的值取决于当台机器上有没有
+`.env`、`.env` 里写了什么。本机 .env 里曾经就是 `MCP_SERVER_URL=http://localhost:9000`
+—— 代码默认值改对了也没用，运行时照样是裸 localhost。import 版本的断言会随环境绿或红，
+恰好放过的就是这类问题；解析字面量则钉的是"仓库里声明的默认值"，与谁的本地配置无关。
+
+对照的真实教训：MCP 网关无鉴权却绑 0.0.0.0，等于把 order_create / stock_issue 交给同
+网段任意设备，而且审批（HITL）在 agent 中间件层、不在 MCP 层，直连网关根本不经审批。
+这个状态可以无声存在任意久 —— 没有任何一条测试会因为绑了 0.0.0.0 而变红。
+
+注意本文件的边界：绑回环只是**收窄攻击面，不是鉴权**。它不保证本机进程不能调用，
+更不覆盖 history / citations / download 的未鉴权问题（见项目 MEMORY 待办）。
+"""
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[2]
+ENV_EXAMPLE = ROOT / ".env.example"
+ENV_LOCAL = ROOT / ".env"
+
+# 绑到这些地址等于对所有网卡可达
+WILD_BINDS = {"0.0.0.0", "::", ""}
+
+
+def _py_literal(relpath: str, pattern: str, label: str) -> str:
+    """从源码里取一个字符串字面量，取不到就失败（宁可比改动更严格）。"""
+    text = (ROOT / relpath).read_text(encoding="utf-8")
+    m = re.search(pattern, text)
+    if not m:
+        raise AssertionError(f"{relpath} 里找不到 {label} 的字面量，形态变了要先看懂再改测试")
+    return m.group(1)
+
+
+def _dotenv_value(relpath: Path, key: str) -> str | None:
+    if not relpath.exists():
+        return None
+    for line in relpath.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith(f"{key}=") and not line.startswith("#"):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+class TestServerBindAddress(unittest.TestCase):
+    """两个服务进程都只应绑 IPv4 回环。"""
+
+    def test_mcp_host_defaults_to_loopback(self):
+        default = _py_literal(
+            "src/mcp_server/server_config.py",
+            r'os\.getenv\(\s*"MCP_HOST"\s*,\s*"([^"]*)"',
+            'MCP_HOST 默认值',
+        )
+        self.assertNotIn(
+            default,
+            WILD_BINDS,
+            "MCP 网关无鉴权，绑全网卡会把写操作工具暴露给同网段任意设备，"
+            "而 HITL 审批在 agent 层，直连 MCP 完全绕过",
+        )
+        self.assertEqual(default, "127.0.0.1")
+
+    def test_api_host_defaults_to_loopback(self):
+        default = _py_literal(
+            "src/api_view/web_main.py",
+            r'uvicorn\.run\([^)]*host=["\']([^"\']+)["\']',
+            'uvicorn host',
+        )
+        self.assertNotIn(
+            default,
+            WILD_BINDS,
+            "/api/history 与 /api/download 尚无鉴权，不能对局域网可达",
+        )
+        self.assertEqual(default, "127.0.0.1")
+
+
+class TestClientUrlIsIPv4(unittest.TestCase):
+    """客户端 URL 的 host 不许是裸 localhost。
+
+    服务只监听 IPv4 回环后，裸 localhost 一旦解析成 ::1 就必然连不上；而表现是
+    agent 启动失败、后端一条日志都没有。同一个坑 frontend/next.config.ts 已经踩过
+    并用注释钉住了，别再在 Python 侧重复一遍。
+    """
+
+    SOURCES = (
+        ("src/agent/config.py", r'get_env\(\s*"MCP_SERVER_URL"\s*,\s*"([^"]*)"'),
+        ("src/test/test_mcp.py", r'os\.getenv\(\s*"MCP_SERVER_URL"\s*,\s*"([^"]*)"'),
+    )
+
+    def test_declared_defaults_use_numeric_loopback(self):
+        for relpath, pattern in self.SOURCES:
+            with self.subTest(relpath=relpath):
+                url = _py_literal(relpath, pattern, "MCP_SERVER_URL 默认值")
+                host = urlsplit(url).hostname
+                self.assertNotEqual(
+                    host,
+                    "localhost",
+                    f"{relpath} 的 MCP_SERVER_URL 用了裸 localhost，"
+                    f"与只监听 127.0.0.1 的网关存在 IPv6 解析风险",
+                )
+                self.assertEqual(host, "127.0.0.1", f"{relpath} 默认值应为 {url}")
+
+    def test_env_example_matches(self):
+        value = _dotenv_value(ENV_EXAMPLE, "MCP_SERVER_URL")
+        self.assertIsNotNone(value, ".env.example 应当给出 MCP_SERVER_URL 示例")
+        self.assertNotEqual(urlsplit(value or "").hostname, "localhost")
+
+    def test_env_example_declares_mcp_host(self):
+        """监听地址要有一份可抄的样例，否则下次换机器部署只能靠读源码。"""
+        value = _dotenv_value(ENV_EXAMPLE, "MCP_HOST")
+        self.assertIsNotNone(value, ".env.example 应显式声明 MCP_HOST")
+        self.assertNotIn((value or "").strip(), WILD_BINDS)
+
+    @unittest.skipUnless(ENV_LOCAL.exists(), "本机没有 .env，走代码默认值")
+    def test_local_env_does_not_regress(self):
+        """本地 .env 是实际生效的那一份，它写 localhost 时改代码默认值无效。
+
+        .env 不进 git，所以对别人来说这条会跳过；对本机它是唯一的真相来源。
+        """
+        value = _dotenv_value(ENV_LOCAL, "MCP_SERVER_URL")
+        if value is None:
+            return
+        self.assertNotEqual(
+            urlsplit(value).hostname,
+            "localhost",
+            "本机 .env 的 MCP_SERVER_URL 是裸 localhost：它覆盖代码默认值，"
+            "请把 .env 改成 http://127.0.0.1:9000",
+        )
+        host = _dotenv_value(ENV_LOCAL, "MCP_HOST")
+        self.assertNotIn(
+            (host or "").strip(),
+            WILD_BINDS - {""},
+            "本机 .env 显式把 MCP_HOST 设成了全网卡",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

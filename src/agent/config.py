@@ -49,7 +49,9 @@ MONGODB_URI = get_env("MONGODB_URI", "mongodb://localhost:27017")
 MONGODB_DB_NAME = get_env("MONGODB_DB_NAME", "erp_agent")
 
 # ============ MCP Server 配置 ============
-MCP_SERVER_URL = get_env("MCP_SERVER_URL", "http://localhost:9000")
+# 用 127.0.0.1 而不是 localhost：MCP Server 只监听 IPv4 回环，localhost 若被解析成
+# ::1 就会连接失败，表现为 agent 起不来但没有任何后端日志。与 next.config.ts 同理。
+MCP_SERVER_URL = get_env("MCP_SERVER_URL", "http://127.0.0.1:9000")
 MCP_SSE_URL = f"{MCP_SERVER_URL}/sse"
 
 # ============ 沙箱配置 ============

@@ -61,10 +61,13 @@ Key 从 DeepSeek 开放平台申请。不要把 Key 贴到 issue、聊天记录�
 MCP Server 必须先于后端 —— Agent 初始化时要连它加载工具，顺序反了会拿不到工具集。
 
 ```bash
-python -m src.mcp_server.server_main      # :9000
-python -m src.api_view.web_main           # :8000
+python -m src.mcp_server.server_main      # 127.0.0.1:9000
+python -m src.api_view.web_main           # 127.0.0.1:8000
 cd frontend && npm run dev                # :3000
 ```
+
+两个后端进程都只绑 IPv4 回环，因为 MCP 网关和 `/api/history`、`/api/download`
+都还没有鉴权。想从另一台机器打开页面，光改前端不够 —— 见「已知环境问题」第 5、6 条。
 
 前端若启动失败，见下面「已知环境问题」第 2 条。
 
@@ -84,12 +87,21 @@ python -m unittest src.test.test_citation_render        # 17  引用编号与持
 python -m unittest src.test.test_citation_resolver      # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集冻结性
 python -m unittest src.test.test_hybrid_review          # 15  混合审查路由
+python -m unittest src.test.test_resume_contract        # 3   前后端请求体契约
+python -m unittest src.test.test_bind_loopback          # 6   监听地址与裸 localhost
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-共 **220 项**。前端没有测试框架，验证方式：
+发现式全量运行是 **257 项**（2026-10-23 实测），另有记忆层 34 项：
+
+```bash
+python -m unittest discover -s src/test -t .
+```
+
+上面按文件列出的条数只是入口指引，已经落后于实际（例如 `test_adapters` 现为 37 项），
+而且没有列全所有测试文件 —— 以全量运行结果为准。前端没有测试框架，验证方式：
 
 ```bash
 cd frontend
@@ -145,3 +157,11 @@ NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack
 
 5. **MCP 端口**：默认 9000，被占用时改 `MCP_SERVER_URL` 与 `server_config.py` 两侧，
    只改一处会导致后端连不上工具服务器。
+
+6. **监听地址与裸 localhost**：`MCP_HOST` 和 uvicorn 的 host 默认都是 `127.0.0.1`，
+   所以客户端 URL 也必须写数字回环。`localhost` 在本机可能被解析成 `::1`，而服务只
+   监听 IPv4，表现是 agent 连不上 MCP 或前端 `/api` 全部 502，后端一条日志都没有。
+   注意 `.env` 会覆盖代码默认值 —— 改默认值时记得同步本机 `.env`。
+   绑回环只是收窄攻击面，**不等于鉴权**：本机任意进程仍可直连 9000 调写操作工具，
+   而且审批（HITL）在 agent 中间件层，绕过 agent 就绕过了审批。需要跨机访问时先补
+   鉴权，不要图省事设成 `0.0.0.0`。

@@ -30,7 +30,8 @@ async def test_mcp_connection():
     """测试 MCP Server 连接和工具调用。"""
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
-    mcp_url = os.getenv("MCP_SERVER_URL", "http://localhost:9000")
+    # 与 src/agent/config.py 的默认值保持一致：绑回环后 localhost 可能被解析成 ::1。
+    mcp_url = os.getenv("MCP_SERVER_URL", "http://127.0.0.1:9000")
     print(f"[1] 连接 MCP Server: {mcp_url}/sse")
 
     client = MultiServerMCPClient({"erp": {"url": f"{mcp_url}/sse", "transport": "sse"}})

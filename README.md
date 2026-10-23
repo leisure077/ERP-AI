@@ -65,7 +65,7 @@ Adapter 只做三件事：**字段翻译**（`item_code` → `sku`）、**查询
 └──────────────────────────┬──────────────────────────────────┘
                            │ HTTP / SSE
 ┌──────────────────────────▼──────────────────────────────────┐
-│              Backend API (FastAPI :8000)                     │
+│              Backend API (FastAPI 127.0.0.1:8000)            │
 │   chat.py(SSE) + history.py + agent_loader.py                │
 │   MongoDBStore + MongoDBSaver（会话/记忆持久化）               │
 └──────────────────────────┬──────────────────────────────────┘
@@ -76,7 +76,7 @@ Adapter 只做三件事：**字段翻译**（`item_code` → `sku`）、**查询
 └──────────────────────────┬──────────────────────────────────┘
                            │ MCP (SSE)
 ┌──────────────────────────▼──────────────────────────────────┐
-│              MCP Server (FastMCP :9000)                      │
+│              MCP Server (FastMCP 127.0.0.1:9000)             │
 │   supplier(5) + item(6) + stock(7) + order(7) = 25 tools     │
 └──────────────────────────┬──────────────────────────────────┘
                            │ Adapter（防腐层）
@@ -308,12 +308,17 @@ cd frontend && npm install && cd ..
 cp .env.example .env
 
 # 启动顺序：MongoDB → MCP Server → Backend → Frontend
-python -m src.mcp_server.server_main      # :9000
-python -m src.api_view.web_main           # :8000
+python -m src.mcp_server.server_main      # 127.0.0.1:9000
+python -m src.api_view.web_main           # 127.0.0.1:8000
 cd frontend && npm run dev                # :3000
 ```
 
 MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载工具。
+
+两个后端进程默认只监听 `127.0.0.1`（MCP 网关和 `/api/history`、`/api/download` 都还没有
+鉴权，本项目按本机交付）。因此客户端地址必须用数字回环而不是 `localhost`，否则可能被解析
+成 `::1` 而连不上。绑回环只是收窄攻击面、不等于鉴权，跨机访问前需要先补鉴权，
+别直接把 `MCP_HOST` 设成 `0.0.0.0`。
 
 默认 `ERP_ADAPTER=mock`，需要 MongoDB 与 DeepSeek Key；Docker 沙箱在只有对话/查询的场景下可以不起。
 
@@ -367,7 +372,9 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-共 **221 项**：
+全量发现式运行 **257 项**（2026-10-23 实测，`python -m unittest discover -s src/test -t .`），
+另有记忆层 34 项需按模块运行。下面按文件列出的条数只是入口指引，已落后于实际
+（如 `test_adapters` 现为 37 项），以全量运行为准：
 
 ```bash
 python -m unittest src.test.test_adapters              # 34  防腐层与工具契约

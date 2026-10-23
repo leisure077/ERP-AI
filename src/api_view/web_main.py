@@ -121,4 +121,7 @@ async def health():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # 只绑 IPv4 回环：/api/history 与 /api/download 尚无鉴权，绑 0.0.0.0 会把它们
+    # 交给同网段任意设备。前端 next.config.ts 的 rewrite 目标本来就是 127.0.0.1:8000。
+    # 本机交付不需要公网/局域网访问；跨机联调请临时改回并自行补鉴权，不要直接暴露。
+    uvicorn.run(app, host="127.0.0.1", port=8000)
