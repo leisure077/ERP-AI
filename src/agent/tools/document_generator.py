@@ -23,11 +23,12 @@ from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
 from ..backends.sandbox_holder import get_sandbox, has_sandbox
+from ..download_paths import DOWNLOAD_DIR as LOCAL_DOWNLOAD_DIR, safe_child
 
 # 沙箱内输出目录
 SANDBOX_OUTPUT_DIR = "/workspace/output"
-# 本地回退目录
-LOCAL_DOWNLOAD_DIR = Path(__file__).parent.parent.parent / "download"
+# 本地回退目录：与 /api/download 的读取根共用 download_paths 里的同一份定义，
+# 否则"写到哪"和"能读到哪"会各改一处而悄悄错开。
 
 
 @tool
@@ -235,7 +236,9 @@ def _write_to_sandbox_or_local(filename: str, content: str, title: str, format_n
 
     # 回退：写入本地
     LOCAL_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    file_path = LOCAL_DOWNLOAD_DIR / filename
+    file_path = safe_child(filename)
+    if file_path is None:
+        return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
     file_path.write_text(content, encoding="utf-8")
     file_size = file_path.stat().st_size
     download_url = f"http://localhost:8000/api/download/{file_path.name}"

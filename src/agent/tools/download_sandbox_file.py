@@ -20,8 +20,8 @@ from pathlib import Path
 from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
-
-DOWNLOAD_DIR = Path(__file__).parent.parent.parent / "download"
+# 下载根与文件名净化规则和 /api/download 的读取点共用一份定义。
+from ..download_paths import DOWNLOAD_DIR, safe_child
 
 
 def _get_docker_container():
@@ -102,7 +102,10 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
             content = base64.b64decode(stdout.strip())
 
             # 写入下载目录
-            target = DOWNLOAD_DIR / filename
+            target = safe_child(filename)
+            if target is None:
+                docker_client.close()
+                return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
             target.write_bytes(content)
 
             docker_client.close()
@@ -131,7 +134,9 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
         if source.is_dir():
             return f"路径是目录而非文件: {remote_path}"
 
-        target = DOWNLOAD_DIR / filename
+        target = safe_child(filename)
+        if target is None:
+            return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
         import shutil
         shutil.copy2(source, target)
 
