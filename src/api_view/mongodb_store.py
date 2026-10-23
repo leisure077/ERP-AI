@@ -174,6 +174,16 @@ class MongoDBStore(BaseStore):
         doc_id = self._namespace_key(namespace, key)
         self._collection.delete_one({"_id": doc_id})
 
+    def delete_key(self, key: str) -> int:
+        """按 Store key 删除任意命名空间下的条目，返回删除条数。
+
+        为什么要有这个方法而不是让上层直接碰 `_collection`：调用方（删除会话的
+        级联清理）只知道 `ep_<thread_id>` 这个键，不该关心命名空间怎么拼、
+        文档长什么样。情节记忆的键本身就含 thread_id，全局唯一，
+        跨命名空间删不会误伤语义/程序性记忆。
+        """
+        return self._collection.delete_many({"key": key}).deleted_count
+
     def list_namespaces(
         self,
         *,

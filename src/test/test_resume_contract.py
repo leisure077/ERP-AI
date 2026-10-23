@@ -16,6 +16,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from src.agent.schema import ChatRequest, ResumeRequest
+from src.api_view.agent_loader import ALREADY_OWNER
+from src.api_view.auth import COOKIE_NAME
 
 FRONTEND_TYPES = (
     Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "types.ts"
@@ -74,7 +76,11 @@ class TestResumeEndpoint(unittest.TestCase):
 
         for target, replacement in (
             ("initialize", AsyncMock()),
-            ("get_conversation_user_id", AsyncMock(return_value="alice")),
+            # P1 之后身份来自服务端 session，不再是 body 里的 user_id，
+            # 所以这里喂的是"已签发身份"的两个 session 方法，而不是 get_conversation_user_id。
+            ("lookup_auth_session", AsyncMock(return_value="server-issued-alice")),
+            ("create_auth_session", AsyncMock()),
+            ("claim_conversation", AsyncMock(return_value=ALREADY_OWNER)),
         ):
             cleaner = patch.object(chat_mod.agent_loader, target, replacement)
             cleaner.start()
@@ -89,13 +95,17 @@ class TestResumeEndpoint(unittest.TestCase):
             "thread_id": "t-1",
             "resume_data": {"decisions": [{"type": "approve"}]},
         }
+        # 带着已有 cookie 打：这才是"老用户回来继续审批"的真实形状。
+        # 写进 client 而不是 per-request 参数 —— 后者在 starlette TestClient
+        # 里已经废弃（cookie 持久化语义含糊）。
+        self.client.cookies.set(COOKIE_NAME, "existing-session")
         resp = self.client.post("/api/chat/t-1/resume", json=body)
         self.assertEqual(resp.status_code, 200, resp.text)
         # 恢复数据要真的传到流里，而不是只过了校验
         self.assertEqual(self.captured["resume_data"], body["resume_data"])
         self.assertEqual(self.captured["thread_id"], "t-1")
-        # 用户身份取自会话归属，不信客户端
-        self.assertEqual(self.captured["user_id"], "alice")
+        # 用户身份来自服务端签发的 session，客户端 body 里填谁都不算
+        self.assertEqual(self.captured["user_id"], "server-issued-alice")
 
     def test_missing_resume_data_is_422(self):
         """必填性本身也要钉住：靠把字段改成可选来消 422 是另一种坏法。"""

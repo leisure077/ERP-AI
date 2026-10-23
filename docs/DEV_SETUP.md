@@ -66,8 +66,14 @@ python -m src.api_view.web_main           # 127.0.0.1:8000
 cd frontend && npm run dev                # :3000
 ```
 
-两个后端进程都只绑 IPv4 回环，因为 MCP 网关和 `/api/history`、`/api/download`
-都还没有鉴权。想从另一台机器打开页面，光改前端不够 —— 见「已知环境问题」第 5、6 条。
+两个后端进程都只绑 IPv4 回环。`/api/history`、`/api/citations`、`/api/chat` 已有服务端签发的
+session cookie（零登录：没有 cookie 时后端自动领一个身份，不需要登录页），
+但 MCP 网关和 `/api/download` 仍无鉴权。想从另一台机器打开页面，光改前端不够 ——
+见「已知环境问题」第 5、6 条。
+
+身份这件事对本地开发有一个直接影响：**清 cookie 就等于换了一个人**，之前那些会话不会出现在
+列表里（它们仍属于旧身份，只有旧身份能看到）。调试时想"重置用户"就清 cookie，
+想找回旧会话就换回原浏览器；库里 `auth_sessions` 只存 token 的 SHA-256，删那一行即撤销登录态。
 
 前端若启动失败，见下面「已知环境问题」第 2 条。
 
@@ -89,12 +95,15 @@ python -m unittest src.test.test_review_routing_dataset # 12  路由数据集冻
 python -m unittest src.test.test_hybrid_review          # 15  混合审查路由
 python -m unittest src.test.test_resume_contract        # 3   前后端请求体契约
 python -m unittest src.test.test_bind_loopback          # 6   监听地址与裸 localhost
+python -m unittest src.test.test_download_traversal     # 9   下载路径穿越与 CORS 来源
+python -m unittest src.test.test_thread_ownership       # 18  归属原子认领与删除级联
+python -m unittest src.test.test_identity_http          # 20  cookie 身份 + 越权 404（HTTP 层）
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **257 项**（2026-10-23 实测），另有记忆层 34 项：
+发现式全量运行是 **304 项**（2026-10-23 实测），另有记忆层 34 项：
 
 ```bash
 python -m unittest discover -s src/test -t .

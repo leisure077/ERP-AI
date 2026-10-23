@@ -3,7 +3,7 @@
 日期：2026-10-23 · 范围：`/api/history` IDOR 与未认证删除、`/api/citations`、`/api/download` 路径穿越、
 `web_fetch` / `install_skill` SSRF、CORS。
 本稿只做取证与方案选择，所有数字来自本轮实测。
-**决策已确认（第 5 节），P0 已实施（第 6 节）**；其余阶段待动代码。
+**决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2–P4 待动代码。
 文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
 `src/test/test_download_traversal.py` 里，文档只写结论与成因。
 
@@ -132,6 +132,11 @@ GET /health  Origin: http://evil.example.com
 它属于"部署边界"而不是"代码鉴权"，所以不进 P1–P4 的改动范围，但要显式决定：
 要么把映射改成 `127.0.0.1:27017:27017`（与 8000/9000 同一口径，成本 = 重建一次容器），
 要么启用 `--auth` + 账号（成本更高，`MONGODB_URI` 要带凭据）。按"本机交付"的既有决策建议前者。
+
+**后续（2026-10-23 P1 轮）**：已按建议改为 `127.0.0.1:27017:27017` 并 `netstat` 复核 ——
+只剩 IPv4 回环，`[::]:27017` 随重建一并消失。数据在命名卷 `erp-mongo-data` 里，
+重建只销毁容器不碰卷，前后集合计数一致。`MONGODB_URI` 用 `localhost` 与 `127.0.0.1`
+都实测可连（这台机器的 `localhost` 优先解析到 IPv4）。
 
 ---
 
@@ -280,12 +285,12 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | 阶段 | 内容 | 为什么这个顺序 | 规模估计 |
 |---|---|---|---|
 | **P0** | ✅ 已完成：两条净化规则（收进 `src/agent/download_paths.py`，三个写入点与读取点共用）+ CORS 精确列表。**未做**：下载根移出源码树、per-user 子目录 —— 前者只是纵深防御，后者依赖 P1 的可信身份，混进同一个 commit 会让改动边界含糊 | 这是当时唯一已确认的"读走 API Key"通道；且不依赖任何身份机制，风险最低、可立刻合 | 后端 4 文件 + 测试 9 项 |
-| **P1** | session 签发与校验（Mongo 一张小集合 + `Depends`）；删 `ChatRequest.user_id/username`；`require_thread_member` 挂到 7 个路由；`conversations` 唯一索引 + `$setOnInsert` 认领；删除级联 + 墓碑 | 认证先于授权（第 0 节），且 CORS 已在 P0 修好，cookie 才安全 | 后端 5-6 文件 + 前端 3 文件 + 测试 |
+| **P1** | ✅ 已完成：session 签发与校验（`src/api_view/auth.py` + Mongo `auth_sessions`，只存 token 摘要）；`require_thread_member` 挂到 4 条按 thread_id 取数的路由（history 的 messages/delete + chat 的 state/history），另外 2 条 SSE 路由（stream / resume）在路由体内手动认领；`conversations.thread_id` 唯一索引 + `$setOnInsert` 认领；无主旧数据原子认领；删除级联 + 墓碑。**与设计稿的偏差**：没有删 `ChatRequest.user_id/username`，也没有改前端 —— 这两个字段现在不被信任、不参与判定，但保留在 schema 里以免旧前端一次升级就 422；真正该删的是"信它"这件事，不是字段本身 | 认证先于授权（第 0 节），且 CORS 已在 P0 修好，cookie 才安全 | 后端 6 文件 + 测试 38 项 |
 | **P2** | `download_sandbox_file` / `list_sandbox_files` 改用 `get_sandbox()`；本地回退限定根；`shlex.quote` | 跨用户容器读，依赖 P1 的可信 `user_id` 才有意义 | 1 文件 + 测试 |
 | **P3** | `_safe_get` + 逐跳校验 + GitHub 主机名白名单 + 大小上限 + zip slip | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 1 文件 + 测试 |
 | **P4** | OpenAPI 契约守卫（私有路由必须声明 401/403 且存在 securityScheme）；可选 `X-Service-Key`；MCP token 决策记录 | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 测试 1 文件 |
 
-配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（当前基线 257 项）
+配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -314,12 +319,25 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | 阶段 | 状态 | 提交 |
 |---|---|---|
 | P0 路径穿越双保险 + CORS 精确化 | **已完成**（含 9 项 HTTP 级测试，全量 266 项 + 记忆层 34 项通过） | `1a449a9` |
-| P1 session + 归属收口（及格线版） | 待做，与 auth 代码同一个 commit，不与 P0 混 | — |
+| P1 session + 归属收口（及格线版） | **已完成**（新增 38 项测试：数据层 18 + HTTP 层 20；全量 304 项 + 记忆层 34 项通过） | 本次提交，与 P0 分开 |
 | P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | 待做 | — |
 | P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
+| 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
 
-P1 需要的那个"删除不彻底"残留量**已补测完成**（2026-10-23 起了 `erp-mongodb`，方法见 1.4，
+P1 需要的那个"删除不彻底"残留量**已补测完成**（方法见 1.4，
 结论：每个被删会话残留 100 条文档，且分布在另一个库 `checkpointing_db`）。
-MongoDB 现已在本机运行，供下一阶段的 session 集合与级联删除实测使用。
-新增待决项见 1.7：`27017` 目前绑全网卡且无认证，属于部署边界，建议与 8000/9000 同口径绑回环。
+
+P1 的关键语义不只是在假集合上过测试：本轮另起了 `erp-mongodb`，用 `zz-p1-*` 探针在**真实 Mongo**
+上复验 20 项并全部通过 —— `$setOnInsert` 在已存在文档上确实不写 owner、
+`$in: [None, …]` 确实同时匹配"字段缺失"和占位值、`thread_id` 唯一索引确实以
+`DuplicateKeyError` 挡住重复插入、删除级联确实跨到 `checkpointing_db` 清掉 32+67 条且残留归零。
+真实数据里 9 条会话有 7 条带占位 owner（会被首个访问者认领），另外 2 条
+（`t-grader-fix-001` / `t-grader-write-001`，owner 是 `review_probe_user` / `write_probe_user`）
+是早先评测探针留下的，不属于任何真实用户 —— 要清要留是数据决定，不是代码决定。
+探针结束后已把被认领行逐条还原、集合计数回基线（9/8/8/11/2 与 401/816），`erp-mongodb` 停用。
+
+**仍未验证的一件事**（需要浏览器在场）：cookie 经 `next.config.ts` 的 rewrite 能否原样回到浏览器。
+后端侧已测（Set-Cookie 与 HttpOnly/SameSite 都在），前端一行代码都没改（同源 fetch 默认带 cookie），
+但 Next 转发 `Set-Cookie` 这一段只有真机点一遍才算数。
+

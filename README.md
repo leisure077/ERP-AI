@@ -315,10 +315,11 @@ cd frontend && npm run dev                # :3000
 
 MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载工具。
 
-两个后端进程默认只监听 `127.0.0.1`（MCP 网关和 `/api/history`、`/api/download` 都还没有
-鉴权，本项目按本机交付）。因此客户端地址必须用数字回环而不是 `localhost`，否则可能被解析
-成 `::1` 而连不上。绑回环只是收窄攻击面、不等于鉴权，跨机访问前需要先补鉴权，
-别直接把 `MCP_HOST` 设成 `0.0.0.0`。
+两个后端进程默认只监听 `127.0.0.1`。`/api/history`、`/api/citations`、`/api/chat` 已经走
+服务端签发的 session cookie（零登录，无需登录页；身份不再由客户端 `user_id` 决定），
+但 MCP 网关和 `/api/download` 仍无鉴权，本项目按本机交付。因此客户端地址必须用数字回环
+而不是 `localhost`，否则可能被解析成 `::1` 而连不上。绑回环只是收窄攻击面、不等于鉴权，
+跨机访问前需要先补鉴权，别直接把 `MCP_HOST` 设成 `0.0.0.0`。
 
 默认 `ERP_ADAPTER=mock`，需要 MongoDB 与 DeepSeek Key；Docker 沙箱在只有对话/查询的场景下可以不起。
 
@@ -372,7 +373,7 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **257 项**（2026-10-23 实测，`python -m unittest discover -s src/test -t .`），
+全量发现式运行 **304 项**（2026-10-23 实测，`python -m unittest discover -s src/test -t .`），
 另有记忆层 34 项需按模块运行。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
 
@@ -387,6 +388,8 @@ python -m unittest src.test.test_citation_render       # 17  引用编号与持�
 python -m unittest src.test.test_citation_resolver     # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
+python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 15 监听地址 + 下载路径穿越/CORS
+python -m unittest src.test.test_thread_ownership src.test.test_identity_http    # 38 身份签发 + 归属认领 + 删除级联
 python -m src.test.test_memory_layer                   # 34  三层记忆
 ```
 

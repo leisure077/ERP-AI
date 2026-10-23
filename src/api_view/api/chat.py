@@ -13,11 +13,12 @@ import uuid
 from typing import AsyncGenerator, Optional
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langgraph.types import Command
 
-from ..agent_loader import agent_loader
+from ..agent_loader import CLAIM_OK, agent_loader
+from ..auth import attach_identity_cookie, require_thread_member, resolve_identity
 from ...agent.citation_render import RenderedAnswer, render_answer
 from ...agent.schema import ChatRequest, ResumeRequest
 from ...agent.log_utils import web_logger
@@ -399,24 +400,30 @@ async def stream_chat_response(
 
 
 @router.post("/stream")
-async def chat_stream(request: ChatRequest):
-    """SSE 流式对话端点"""
+async def chat_stream(request: ChatRequest, http_request: Request):
+    """SSE 流式对话端点。
+
+    身份取自服务端签发的 session cookie，`request.user_id`（客户端声明）不再参与
+    归属判定。两个流式路由都不用 `Depends` 拿身份：实测依赖注入的 Response cookie
+    在路由返回 StreamingResponse 时会被丢掉，用户下一请求就是全新身份。
+    """
     await agent_loader.initialize()
 
+    identity = await resolve_identity(http_request)
     thread_id = request.thread_id or agent_loader.generate_thread_id()
-    existing_owner = await agent_loader.get_conversation_user_id(thread_id)
-    if existing_owner and existing_owner != request.user_id:
-        raise HTTPException(status_code=403, detail="该会话不属于当前用户")
 
-    # 在流开始时就记录归属，确保在中断后 resume 能找到同一个用户沙箱。
+    # 在流开始前就记录/校验归属：既是"新会话由当前身份原子认领"，也是
+    # "别人的会话进不来"的判定点（旧实现这里是 403，等于确认会话存在）。
     title = request.message[:20] + "..." if len(request.message) > 20 else request.message
-    await agent_loader.save_conversation(thread_id, request.user_id, title)
+    claim = await agent_loader.claim_conversation(thread_id, identity.user_id, title)
+    if claim not in CLAIM_OK:
+        raise HTTPException(status_code=404, detail="会话不存在")
 
-    return StreamingResponse(
+    response = StreamingResponse(
         stream_chat_response(
             message=request.message,
             thread_id=thread_id,
-            user_id=request.user_id,
+            user_id=identity.user_id,
             username=request.username,
         ),
         media_type="text/event-stream",
@@ -427,19 +434,32 @@ async def chat_stream(request: ChatRequest):
             "X-Accel-Buffering": "no",
         },
     )
+    return attach_identity_cookie(response, identity)
 
 
 @router.post("/{thread_id}/resume")
-async def chat_resume(thread_id: str, request: ResumeRequest):
-    """中断恢复端点"""
-    await agent_loader.initialize()
-    user_id = await agent_loader.get_conversation_user_id(thread_id) or "default_user"
+async def chat_resume(
+    thread_id: str,
+    request: ResumeRequest,
+    http_request: Request,
+):
+    """中断恢复端点。
 
-    return StreamingResponse(
+    这里比对话更需要钉住身份：resume 会把审批结果（同意/驳回采购单）灌进
+    LangGraph 的中断点。旧实现用 `get_conversation_user_id() or "default_user"`，
+    任何人都能对任意 thread_id 提交批准。
+    """
+    await agent_loader.initialize()
+    identity = await resolve_identity(http_request)
+    claim = await agent_loader.claim_conversation(thread_id, identity.user_id)
+    if claim not in CLAIM_OK:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    response = StreamingResponse(
         stream_chat_response(
             message="",
             thread_id=thread_id,
-            user_id=user_id,
+            user_id=identity.user_id,
             resume_data=request.resume_data,
         ),
         media_type="text/event-stream",
@@ -450,13 +470,16 @@ async def chat_resume(thread_id: str, request: ResumeRequest):
             "X-Accel-Buffering": "no",
         },
     )
+    return attach_identity_cookie(response, identity)
 
 
 @router.get("/{thread_id}/state")
-async def chat_state(thread_id: str):
+async def chat_state(
+    thread_id: str,
+    user_id: str = Depends(require_thread_member),
+):
     """获取 Agent 状态（是否处于中断中）"""
     await agent_loader.initialize()
-    user_id = await agent_loader.get_conversation_user_id(thread_id) or "default_user"
     session = await agent_loader.get_session(user_id)
     config = agent_loader.create_config(thread_id, user_id)
     try:
@@ -468,7 +491,11 @@ async def chat_state(thread_id: str):
 
 
 @router.get("/{thread_id}/history")
-async def chat_history(thread_id: str):
+async def chat_history(
+    thread_id: str,
+    user_id: str = Depends(require_thread_member),
+):
     """获取对话消息历史"""
+    del user_id  # 归属已由依赖校验
     messages = await agent_loader.get_display_messages(thread_id)
     return {"thread_id": thread_id, "messages": messages}
