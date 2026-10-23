@@ -2,6 +2,8 @@
 import asyncio
 import base64
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,11 +81,38 @@ class ProgressiveSkillsTests(unittest.TestCase):
                 self.assertFalse(self.call("read_skill_resource", {"skill_id": self.id, "path": path})["success"])
         self.assertFalse(self.call("read_skill", {"skill_id": "builtin/../secret.md"})["success"])
 
+    def _link_dir(self, link: Path, target: Path) -> None:
+        """把 link 指到 target，两条路都堵不上才跳过。
+
+        为什么不直接 skipUnless 符号链接权限：这条用例守的是"技能根目录外的文件
+        读不到"，而 Windows 非提权进程建不出符号链接（WinError 1314），一 skip
+        就等于开发机上这道安全边界从来没被验过。目录联接（mklink /J）不需要提权，
+        resolve() 同样会穿过它落到 root 外面，所以拿它做后备。
+        """
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return
+        except OSError as exc:
+            first_error = exc
+        if sys.platform == "win32":
+            done = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+            )
+            if done.returncode == 0 and link.is_dir():
+                return
+        self.skipTest(f"本环境既不能建符号链接也不能建目录联接：{first_error}")
+
     def test_symlink_outside_root(self):
-        outside = self.root / "outside.txt"
-        outside.write_text("SECRET")
-        (self.directory / "escape.txt").symlink_to(outside)
-        self.assertFalse(self.call("read_skill_resource", {"skill_id": self.id, "path": "escape.txt"})["success"])
+        outside = self.root / "outside_dir"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("SECRET")
+        self._link_dir(self.directory / "escape", outside)
+        self.assertFalse(
+            self.call(
+                "read_skill_resource", {"skill_id": self.id, "path": "escape/secret.txt"}
+            )["success"]
+        )
 
     def test_nested_skill_boundary(self):
         nested = self.directory / "nested"
