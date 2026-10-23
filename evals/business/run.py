@@ -21,7 +21,7 @@ from .dataset import cases, expiry_cases, extended_cases, fingerprint
 from .fixture import FixtureAdapter, Registry
 
 # 归为"基础设施错误"而不是"模型答错"的异常名。命中这些的用例会重试，
-# 重试后仍失败则整批标为 valid=False——429 不能被写成通过率下降。
+# 重试后仍失败则整批标为 valid=False——限流不能被写成通过率下降。
 INFRA_ERRORS = {
     "APIStatusError",
     "RateLimitError",
@@ -32,6 +32,19 @@ INFRA_ERRORS = {
     "ConnectError",
     "ReadTimeout",
 }
+
+# 这些状态码重试没有意义，撞上就直接停批：402 = 账户余额不足。
+FATAL_ERROR_CODES = {402}
+
+
+def _is_infra(err):
+    """错误字段形如 'APIStatusError(429)'，按类型名判定。"""
+    return bool(err) and str(err).split("(")[0] in INFRA_ERRORS
+
+
+def _status_code(err):
+    m = re.search(r"\((\d{3})\)$", str(err or ""))
+    return int(m.group(1)) if m else None
 
 # 工具模块与注册函数
 TOOL_MODULES = [
@@ -159,7 +172,12 @@ async def one(case):
                 output=text_content(ai[-1]) if ai else ''
             await asyncio.wait_for(conversation(),180)
         except Exception as exc:
-            error=type(exc).__name__ # 不记录外部异常字符串（可能含凭据）。
+            # 只记异常类型与 HTTP 状态码：类型名用于判定是否基础设施错误，
+            # 状态码用于区分 402 余额不足 / 429 限流 / 5xx 服务端故障。
+            # 异常字符串本身仍然不记——它可能带请求细节。
+            _name=type(exc).__name__
+            _code=getattr(exc,'status_code',None) or getattr(getattr(exc,'response',None),'status_code',None)
+            error=f"{_name}({_code})" if _code else _name
         finally:
             reset_runtime(tokens);reset_adapter()
     if case['kind']!='missing' and state.get('__interrupt__') and error is None:
@@ -187,7 +205,7 @@ def summarize(rows):
     calls=[c for r in rows for c in r['model_calls']];known=[c['usage'] for c in calls if c['usage']]
     # 限流/网络错误必须与"模型答错"分开，否则 429 会被读成通过率下降，
     # 而读者从报告里看不出任何线索。带这类错误的批次直接标为无效。
-    infra=[r['id'] for r in rows if r.get('error') in INFRA_ERRORS]
+    infra=[r['id'] for r in rows if _is_infra(r.get('error'))]
     return {'overall':group(rows),'categories':{k:group([r for r in rows if r['kind']==k]) for k in sorted({r['kind'] for r in rows})},
             'model_responses':len(calls),'responses_missing_usage':len(calls)-len(known),
             'input_tokens':sum(u.get('input_tokens',0) for u in known),'output_tokens':sum(u.get('output_tokens',0) for u in known),
@@ -216,12 +234,15 @@ async def run(args):
           'dev':args.dev,'planned_tasks':len(data),'extended':args.extended,'expiry':args.expiry,
           'case_design':'6 base + 6 extended + 3 expiry templates, 3 numeric variants each; not 45 independent business types'}
     (out/'manifest.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
-    rows=[]
+    rows=[];fatal=None
     for case in data:
         attempt=0
         while True:
             r=await one(case)
-            if r.get('error') not in INFRA_ERRORS or attempt>=args.retries:break
+            if not _is_infra(r.get('error')) or attempt>=args.retries:break
+            if _status_code(r['error']) in FATAL_ERROR_CODES:
+                # 余额不足之类的错误，重试只会浪费时间与配额，直接停批
+                fatal=r['error'];break
             attempt+=1
             wait=min(60,args.retry_backoff*(2**(attempt-1)))
             print(json.dumps({'id':r['id'],'infra_error':r['error'],'retry':attempt,'wait_seconds':wait},ensure_ascii=False),flush=True)
@@ -231,6 +252,9 @@ async def run(args):
         with (out/'results.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps(r,ensure_ascii=False)+'\n')
         report=summarize(rows);(out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         print(json.dumps({'id':r['id'],'passed':r['passed'],'seconds':r['seconds'],'error':r['error'],'attempts':r['attempts'],'checks':r['checks']},ensure_ascii=False),flush=True)
+        if fatal:
+            print(json.dumps({'batch_aborted':fatal,'reason':'不可重试的基础设施错误（余额不足等），剩余用例未运行'},ensure_ascii=False),flush=True)
+            break
         if report['input_tokens']+report['output_tokens']>1000000:
             print('Token soft limit reached; remaining cases not run',flush=True);break
         if args.delay:await asyncio.sleep(args.delay)

@@ -2,9 +2,11 @@
 
 > ⚠️ **跑分已过期，勿引用。** 2026-10-23 完成自然键迁移（`order_create` 等 10 个入参
 > 由整型 id 改为 `supplier_code` / `order_no`），12 条用例的提示语随之改动，
-> 数据集指纹从 `31a347b7…` 变为 `e2b98b5d…`。重跑在 09:46 被 DeepSeek `429` 限流打断
-> （18 条里前 10 条正常、后 8 条 `APIStatusError`），整批作废。下面的数字属于迁移前，
-> 重跑后再更新。
+> 数据集指纹从 `31a347b7…` 变为 `e2b98b5d…`。下面的数字属于迁移前。
+>
+> 重跑卡在账户余额：09:46 那批先出现 `429`，随后直接 `402 Insufficient Balance`。
+> 框架已改为把这类错误记为 `APIStatusError(402)`、立即停批、`summary.json` 写
+> `valid: false`。充值后重跑再更新。
 
 > **迁移前跑分（2026-10-23，deepseek-flash）**：45/45 通过。
 > 结果在 `results/test-v2`（基础 18）、`results/extended-v2`（扩展 18）、
