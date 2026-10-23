@@ -19,6 +19,43 @@ cd frontend && npm install && cd ..
 cp .env.example .env        # 至少填 DEEPSEEK_API_KEY
 ```
 
+## 填入 API Key
+
+`.env` 放在项目根目录（`src/agent/env_utils.py` 在 import 时加载它），
+已被 `.gitignore` 忽略，不会进版本库。
+
+```bash
+cp .env.example .env
+# 然后编辑 .env，把这一行补上
+DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxx
+```
+
+要点：
+
+- **不要加引号、不要留行尾空格**。`DEEPSEEK_API_KEY="sk-..."` 会把引号当成值的一部分。
+- **进程启动时才读**。改完要重启 MCP Server 与后端才生效。
+- **`override=True`**：`.env` 里的值会覆盖同名的 shell 环境变量。
+  所以如果你习惯 `export DEEPSEEK_API_KEY=...`，就别在 `.env` 里留一个空的
+  `DEEPSEEK_API_KEY=`——空值同样会覆盖，看起来像"Key 明明设了却不生效"。
+- `TYPESAFE_API_KEY` 只有把 `REVIEW_ROUTER_PROVIDER` 改成 `jev` 时才需要，
+  默认走 DeepSeek，留空即可。
+
+验证：
+
+```bash
+python -m evals.preflight        # 「模型 Key」一行应为 ✓
+```
+
+或直接看配置是否读到：
+
+```bash
+python -c "from src.agent.config import LLM_API_KEY; print(bool(LLM_API_KEY))"
+```
+
+Key 从 DeepSeek 开放平台申请。不要把 Key 贴到 issue、聊天记录或提交信息里；
+一旦怀疑泄漏，去平台重置，而不是只删掉本地文件。
+
+
 ## 启动顺序
 
 MCP Server 必须先于后端 —— Agent 初始化时要连它加载工具，顺序反了会拿不到工具集。
