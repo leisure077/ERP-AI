@@ -130,7 +130,10 @@ class SkillsSyncMiddleware(AgentMiddleware):
         current_files: dict[str, str] = {}  # rel_path → hash
         for file_path in self._skills_dir.rglob("*"):
             if file_path.is_file() and not self._should_skip(file_path):
-                rel_path = str(file_path.relative_to(self._skills_dir))
+                # 必须是 POSIX 分隔符：rel_path 直接拼进 /skills/... 的远端路径，
+                # 而沙箱是 Linux。Windows 上 str() 给出 demo\SKILL.md，会被当成
+                # 一个"文件名里带反斜杠"的文件写进去，技能目录结构整个丢掉。
+                rel_path = file_path.relative_to(self._skills_dir).as_posix()
                 file_hash = self._compute_hash(file_path)
                 current_files[rel_path] = file_hash
 
@@ -221,7 +224,9 @@ class SkillsSyncMiddleware(AgentMiddleware):
         folder_hash = hashlib.md5()
         for file_path in sorted(skill_dir.rglob("*")):
             if file_path.is_file() and not self._should_skip(file_path):
-                rel = str(file_path.relative_to(skill_dir))
+                # 同样按 POSIX 拼：这个指纹会落到 Store 里跨机器比较，
+                # 用宿主分隔符会让 Windows 与 Linux 对同一目录算出不同哈希。
+                rel = file_path.relative_to(skill_dir).as_posix()
                 file_hash = self._compute_hash(file_path)
                 folder_hash.update(f"{rel}:{file_hash}".encode())
         return folder_hash.hexdigest()
