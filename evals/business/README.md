@@ -95,6 +95,22 @@ python -m evals.business.run --extended --out evals/business/results/extended-v2
 python -m evals.business.run --expiry --out evals/business/results/expiry-v1
 ```
 
+### 限流处理（2026-10-23 补）
+
+单条约 20~40k input tokens，连跑很容易撞 DeepSeek 的 TPM 上限。撞上时表现为
+`APIStatusError`，**和模型答错长得一样**——直接算进通过率会得出错误结论。
+因此框架现在做三件事：
+
+| 参数 | 默认 | 作用 |
+|---|---|---|
+| `--delay` | 3.0 | 每题之间的间隔秒数，压住突发速率 |
+| `--retries` | 3 | 基础设施类错误的重试次数（不消耗判定） |
+| `--retry-backoff` | 20 | 首次重试等待秒数，之后翻倍，上限 60s |
+
+`summary.json` 新增两个字段：`valid`（批次是否可用）与 `infra_error_cases`
+（因限流/网络失败、不能算作模型错误的用例 id）。`valid=false` 的批次**不得引用**，
+`results.jsonl` 里每行也带 `attempts` 以便回溯重试了几次。
+
 Windows 下若控制台为 GBK，需先设 `PYTHONIOENCODING=utf-8`，否则
 `env_utils.load_env()` 打印告警时会抛 `UnicodeEncodeError`。
 

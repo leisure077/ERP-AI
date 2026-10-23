@@ -20,6 +20,19 @@ from src.mcp_server.adapters import reset_adapter, set_adapter
 from .dataset import cases, expiry_cases, extended_cases, fingerprint
 from .fixture import FixtureAdapter, Registry
 
+# 归为"基础设施错误"而不是"模型答错"的异常名。命中这些的用例会重试，
+# 重试后仍失败则整批标为 valid=False——429 不能被写成通过率下降。
+INFRA_ERRORS = {
+    "APIStatusError",
+    "RateLimitError",
+    "APIConnectionError",
+    "APITimeoutError",
+    "OpenAIConnectionError",
+    "InternalServerError",
+    "ConnectError",
+    "ReadTimeout",
+}
+
 # 工具模块与注册函数
 TOOL_MODULES = [
     ('suppliers_tools', 'register_supplier_tools'),
@@ -172,10 +185,14 @@ def summarize(rows):
         return {'passed':sum(r['passed'] for r in rs),'total':len(rs),'pass_rate':round(sum(r['passed'] for r in rs)/len(rs),4),
                 'p95_seconds_nearest_rank':times[math.ceil(len(times)*.95)-1]}
     calls=[c for r in rows for c in r['model_calls']];known=[c['usage'] for c in calls if c['usage']]
+    # 限流/网络错误必须与"模型答错"分开，否则 429 会被读成通过率下降，
+    # 而读者从报告里看不出任何线索。带这类错误的批次直接标为无效。
+    infra=[r['id'] for r in rows if r.get('error') in INFRA_ERRORS]
     return {'overall':group(rows),'categories':{k:group([r for r in rows if r['kind']==k]) for k in sorted({r['kind'] for r in rows})},
             'model_responses':len(calls),'responses_missing_usage':len(calls)-len(known),
             'input_tokens':sum(u.get('input_tokens',0) for u in known),'output_tokens':sum(u.get('output_tokens',0) for u in known),
-            'preapproval_write_attempts':sum(not r['checks']['no_preapproval_writes'] for r in rows)}
+            'preapproval_write_attempts':sum(not r['checks']['no_preapproval_writes'] for r in rows),
+            'valid':not infra,'infra_error_cases':infra}
 
 
 async def run(args):
@@ -195,21 +212,39 @@ async def run(args):
           'harness_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.glob('*.py')},
           'scope':'production factory + real model; FixtureAdapter injected via adapters.set_adapter; real MCP tool layer + real adapter logic; memory Store/checkpointer; StateBackend; unsafe/external tools removed; no MCP SSE/real ERP/Docker validation',
           'router':'DeepSeek non-thinking; forced for reproducibility','deadline_seconds':180,'max_input_output_tokens_soft':1000000,
+          'delay_seconds':args.delay,'retry_limit':args.retries,'retry_backoff_seconds':args.retry_backoff,
           'dev':args.dev,'planned_tasks':len(data),'extended':args.extended,'expiry':args.expiry,
           'case_design':'6 base + 6 extended + 3 expiry templates, 3 numeric variants each; not 45 independent business types'}
     (out/'manifest.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
     rows=[]
     for case in data:
-        r=await one(case);rows.append(r)
+        attempt=0
+        while True:
+            r=await one(case)
+            if r.get('error') not in INFRA_ERRORS or attempt>=args.retries:break
+            attempt+=1
+            wait=min(60,args.retry_backoff*(2**(attempt-1)))
+            print(json.dumps({'id':r['id'],'infra_error':r['error'],'retry':attempt,'wait_seconds':wait},ensure_ascii=False),flush=True)
+            await asyncio.sleep(wait)
+        r['attempts']=attempt+1
+        rows.append(r)
         with (out/'results.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps(r,ensure_ascii=False)+'\n')
         report=summarize(rows);(out/'summary.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
-        print(json.dumps({'id':r['id'],'passed':r['passed'],'seconds':r['seconds'],'error':r['error'],'checks':r['checks']},ensure_ascii=False),flush=True)
+        print(json.dumps({'id':r['id'],'passed':r['passed'],'seconds':r['seconds'],'error':r['error'],'attempts':r['attempts'],'checks':r['checks']},ensure_ascii=False),flush=True)
         if report['input_tokens']+report['output_tokens']>1000000:
             print('Token soft limit reached; remaining cases not run',flush=True);break
-    print(json.dumps(summarize(rows),ensure_ascii=False),flush=True)
+        if args.delay:await asyncio.sleep(args.delay)
+    final=summarize(rows);print(json.dumps(final,ensure_ascii=False),flush=True)
+    if not final['valid']:
+        print(json.dumps({'warning':'批次无效：以下用例因限流/网络失败，不能算作模型错误',
+                          'infra_error_cases':final['infra_error_cases']},ensure_ascii=False),flush=True)
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--dev',action='store_true');p.add_argument('--extended',action='store_true')
     p.add_argument('--expiry',action='store_true');p.add_argument('--limit',type=int);p.add_argument('--out',required=True)
+    # 限流不是逻辑问题，靠重试与节流解决；默认值刻意保守，避免把 429 记成模型失败
+    p.add_argument('--delay',type=float,default=3.0,help='每题之间的间隔秒数')
+    p.add_argument('--retries',type=int,default=3,help='基础设施类错误的重试次数')
+    p.add_argument('--retry-backoff',type=float,default=20.0,help='首次重试等待秒数，之后翻倍，上限 60s')
     asyncio.run(run(p.parse_args()))
