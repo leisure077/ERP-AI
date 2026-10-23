@@ -264,6 +264,10 @@ def register_order_tools(mcp: FastMCP):
             order = await adapter.set_order_status(order_no, status)
         except (KeyError, ValueError) as exc:
             return _err(str(exc))
+        except NotImplementedError as exc:
+            # 审批已经通过，异常穿透会让模型误报"状态已流转"。ERPNext 实现只在
+            # approved/cancelled 之外的目标状态抛出，此时尚未提交任何单据变更。
+            return _err(f"上游 {adapter.name} 不支持流转到 {status}，采购单状态未变更。{exc}")
         if not order:
             return _err(f"未找到采购单: {order_no}")
         return _ok(order.to_dict())

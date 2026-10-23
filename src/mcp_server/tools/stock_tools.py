@@ -155,6 +155,10 @@ def register_stock_tools(mcp: FastMCP):
             )
         except (KeyError, ValueError) as exc:
             return _err(str(exc))
+        except NotImplementedError as exc:
+            # 本工具已走完人工审批才执行到这里，异常穿透只会让模型拿到一句堆栈、
+            # 用户以为货已入。实现把 NotImplementedError 放在方法首句，保证抛出时台账未动。
+            return _err(f"上游 {adapter.name} 不支持直接入库，库存台账未改动。{exc}")
         return _ok(lot.to_dict())
 
     @mcp.tool()
@@ -179,6 +183,8 @@ def register_stock_tools(mcp: FastMCP):
             result = await adapter.issue_stock(sku, quantity)
         except (KeyError, ValueError) as exc:
             return _err(str(exc))
+        except NotImplementedError as exc:
+            return _err(f"上游 {adapter.name} 不支持直接出库，库存台账未改动。{exc}")
         return _ok(result)
 
     @mcp.tool()

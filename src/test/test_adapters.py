@@ -245,10 +245,14 @@ class TestAdapterInterfaceAlignment(unittest.TestCase):
         from src.mcp_server.adapters.base import ErpAdapter
         from src.mcp_server.adapters.erpnext_adapter import ERPNextAdapter
 
-        expected = set(ErpAdapter.__abstractmethods__)
+        # 先钉住接口本身非空，否则下面的断言恒真
+        self.assertGreater(len(ErpAdapter.__abstractmethods__), 0)
         for cls in (MockAdapter, ERPNextAdapter):
-            missing = expected - set(dir(cls))
-            self.assertFalse(missing, f"{cls.__name__} 缺少实现: {missing}")
+            # 不能用 dir()：抽象方法由基类继承而来，dir() 里永远都在，
+            # 真漏了实现也会通过。__abstractmethods__ 只留下确实没实现的那些。
+            self.assertEqual(
+                cls.__abstractmethods__, frozenset(), f"{cls.__name__} 缺少实现"
+            )
 
     def test_mock_is_default(self):
         adapter = get_adapter()
@@ -448,6 +452,78 @@ class TestToolContract(unittest.TestCase):
             if hit:
                 offenders[tool.name] = sorted(hit)
         self.assertEqual(offenders, {}, f"这些工具仍在用整型 id 作入参: {offenders}")
+
+
+class TestUnsupportedWritePath(unittest.TestCase):
+    """ERPNext 尚未实现的写操作必须收敛成工具层错误，不能穿透 MCP 边界。
+
+    为什么单独立这条：stock_receive / stock_issue / order_set_status 都要人工审批，
+    而审批发生在执行之前。改造前 NotImplementedError 不在工具的 except 里，模型只
+    拿到一句异常文本，用户却已经点了"同意入库"——台账没动，也没人说得清。
+    """
+
+    def setUp(self):
+        from src.mcp_server.adapters import factory
+
+        factory.reset_adapter()
+        self.addCleanup(factory.reset_adapter)
+
+    def call(self, name: str, args: dict) -> dict:
+        import json
+
+        from src.mcp_server.server_main import mcp
+
+        result = run(mcp.call_tool(name, args))
+        return json.loads(result.content[0].text)
+
+    def _erpnext(self):
+        from src.mcp_server.adapters import set_adapter
+        from src.mcp_server.adapters.erpnext_adapter import ERPNextAdapter
+
+        # 端口 1 连不上：一旦真发出请求，用例就以连接错误失败，不会静默通过
+        adapter = ERPNextAdapter("http://127.0.0.1:1", "key", "secret")
+        self.addCleanup(lambda: run(adapter.aclose()))
+        set_adapter(adapter)
+        return adapter
+
+    def test_receive_and_issue_refuse_before_first_request(self):
+        """拒绝发生在发第一个请求之前，所以"台账未动"这句承诺是站得住的。"""
+        adapter = self._erpnext()
+        with self.assertRaises(NotImplementedError):
+            run(adapter.receive_stock(sku="ANY", quantity=1))
+        with self.assertRaises(NotImplementedError):
+            run(adapter.issue_stock("ANY", 1))
+
+    def test_stock_tools_return_error_payload(self):
+        adapter = self._erpnext()
+        for name, args in (
+            ("stock_receive", {"sku": "ANY", "quantity": 1}),
+            ("stock_issue", {"sku": "ANY", "quantity": 1}),
+        ):
+            payload = self.call(name, args)
+            self.assertIn("error", payload, f"{name} 未返回错误对象: {payload}")
+            self.assertIn("库存台账未改动", payload["error"])
+            self.assertIn(adapter.name, payload["error"])
+
+    def test_order_status_refuses_undrivable_transition(self):
+        """已收货由 Purchase Receipt 驱动，拒绝时不得提交任何单据变更。"""
+        from unittest.mock import AsyncMock, patch
+
+        from src.mcp_server.adapters.dto import OrderStatus
+
+        adapter = self._erpnext()
+        order = build_dataset()["orders"][0]
+        with patch.object(adapter, "get_order", AsyncMock(return_value=order)), \
+                patch.object(adapter, "_submit", AsyncMock()) as submit, \
+                patch.object(adapter._client, "post", AsyncMock()) as post:
+            payload = self.call(
+                "order_set_status",
+                {"order_no": order.order_no, "status": OrderStatus.RECEIVED},
+            )
+            self.assertIn("error", payload)
+            self.assertIn("采购单状态未变更", payload["error"])
+            submit.assert_not_called()
+            post.assert_not_called()
 
 
 if __name__ == "__main__":
