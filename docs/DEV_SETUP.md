@@ -75,6 +75,12 @@ session cookie（零登录：没有 cookie 时后端自动领一个身份，不�
 列表里（它们仍属于旧身份，只有旧身份能看到）。调试时想"重置用户"就清 cookie，
 想找回旧会话就换回原浏览器；库里 `auth_sessions` 只存 token 的 SHA-256，删那一行即撤销登录态。
 
+P2.5 之后这条更硬了：**没有任何自动采纳**。鉴权改造之前的占位数据（`default_user` / `user-001` /
+缺 owner）会在启动时一次性迁进 `local_archive` 归档桶，只有在一个**空侧栏**上点
+「认领为本机历史」这个按钮才会转账，而且 transfer 是 once-per-doc、点第二次就是 0。
+所以真出事故（浏览器配置丢了、`auth_sessions` 被清）时不要再指望页面自己恢复，
+手工改库的那条 `mongosh updateMany` 在 `docs/AUTH_DESIGN.md` 6.2。
+
 前端这一行**必须带 `-H 127.0.0.1`**（`npm run dev` / `npm run dev:webpack` 已经把它写进脚本，
 所以照本文件敲就行）。`next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，而 `next.config.ts` 把
 `/api/*` rewrite 到 `127.0.0.1:8000` —— 于是同网段的设备不用凭证就能打到后端，
@@ -103,8 +109,9 @@ python -m unittest src.test.test_hybrid_review          # 15  混合审查路由
 python -m unittest src.test.test_resume_contract        # 3   前后端请求体契约
 python -m unittest src.test.test_bind_loopback          # 8   监听地址（后端/MCP/前端 dev server）与裸 localhost
 python -m unittest src.test.test_download_traversal     # 9   下载路径穿越与 CORS 来源
-python -m unittest src.test.test_thread_ownership       # 18  归属原子认领与删除级联
+python -m unittest src.test.test_thread_ownership       # 19  归属原子认领与删除级联
 python -m unittest src.test.test_identity_http          # 20  cookie 身份 + 越权 404（HTTP 层）
+python -m unittest src.test.test_identity_allocation    # 28  身份分配收口：无自动抢占 + 本机归档认领 + 过期会话清理
 python -m unittest src.test.test_stream_error_contract   # 5   SSE 带内 error 事件 + done 的顺序
 python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
 
@@ -112,7 +119,7 @@ python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + �
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **336 项**（2026-10-24 实测），另有记忆层 34 项：
+发现式全量运行是 **365 项**（2026-10-24 实测），另有记忆层 34 项：
 
 ```bash
 python -m unittest discover -s src/test -t .
@@ -127,11 +134,16 @@ npx tsc --noEmit
 npx next build
 npm run check:citations       # 17  引用归一化（编译纯 TS 模块后在 node 里跑）
 npm run check:stream-error    # 21  SSE 解析 + useChat 的 error 分支接线
+npm run check:history         # 45  历史刷新只在流结束时发生 + 归档认领接线
 ```
 
-两个 check 脚本都是"编译真实源码再喂真实输入"，不是复制一份逻辑：
+三个 check 脚本都是"编译真实源码再喂真实输入"，不是复制一份逻辑：
 `check-stream-error.mjs` 把后端那串字节直接交给 `sse-parser.ts`，再对 `useChat.ts` 的
 switch 结构做接线断言（缺 `case "error"`、或闸门写在 `setPhase("done")` 之后都会红）。
+`check-history.mjs` 同口径：先真跑 `historyPolicy.ts` 的状态机（50 帧空闲必须 0 次刷新、
+退避表逐格比对），再读 `page.tsx` / `useHistory.ts` 源码断言"回写在早退之前、依赖里没有
+整个 history 对象、失败之外的路径不排重试"，最后核对后端 `/history/archive` 只回数不给内容、
+认领是 POST、且 `ADOPTED_LEGACY` 这个符号确实从代码里消失了。
 
 ## 评测
 

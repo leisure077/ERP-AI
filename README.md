@@ -321,6 +321,13 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 而不是 `localhost`，否则可能被解析成 `::1` 而连不上。绑回环只是收窄攻击面、不等于鉴权，
 跨机访问前需要先补鉴权，别直接把 `MCP_HOST` 设成 `0.0.0.0`。
 
+零登录下的身份分配（P2.5 起）：**新访客只会看到自己的空历史**，不会再自动采纳任何未认领的旧会话。
+鉴权改造之前留下的 `default_user` / `user-001` 数据在首次启动时一次性迁进本机归档桶，
+侧栏为空时出现一个「认领为本机历史」按钮，点下去才转账 —— 也就是说换浏览器/清 cookie 就是换身份。
+代价归属完全绑在那个 cookie 上：清掉 `erp_sid`（或对应的 `auth_sessions` 行）后，
+旧会话属于一个进不去的身份且**没有自愈路径**，只能手工改库（命令见
+[`docs/AUTH_DESIGN.md` 6.2](docs/AUTH_DESIGN.md)）。
+
 前端同理：`next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，而 `/api/*` 会被 rewrite 到后端的
 `127.0.0.1:8000`，等于替后端开了一张可达的网卡 —— 零登录的那一步会自动给来客签一个身份。
 `npm run dev` / `dev:webpack` / `start` 三个脚本都写死了 `-H 127.0.0.1`，并有测试同时检查脚本
@@ -379,9 +386,9 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **336 项**（2026-10-24 实测，`python -m unittest discover -s src/test -t .`），
-另有记忆层 34 项需按模块运行、前端两条纯 TS 检查（`npm run check:citations` 17 项 /
-`npm run check:stream-error` 21 项）。下面按文件列出的条数只是入口指引，已落后于实际
+全量发现式运行 **365 项**（2026-10-24 实测，`python -m unittest discover -s src/test -t .`），
+另有记忆层 34 项需按模块运行、前端三条纯 TS 检查（`npm run check:citations` 17 项 /
+`npm run check:stream-error` 21 项 / `npm run check:history` 45 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
 
 ```bash
@@ -396,12 +403,14 @@ python -m unittest src.test.test_citation_resolver     # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
 python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 17 监听地址（含前端 dev server）+ 下载穿越/CORS
-python -m unittest src.test.test_thread_ownership src.test.test_identity_http    # 38 身份签发 + 归属认领 + 删除级联
+python -m unittest src.test.test_thread_ownership src.test.test_identity_http    # 39 身份签发 + 归属认领 + 删除级联
+python -m unittest src.test.test_identity_allocation   # 28  身份分配收口：无自动抢占 + 本机归档认领 + 过期会话清理
 python -m unittest src.test.test_stream_error_contract  # 5   SSE 带内 error 事件契约（前端靠它显式报错）
 python -m unittest src.test.test_sandbox_ownership      # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
 python -m src.test.test_memory_layer                   # 34  三层记忆
 cd frontend && npm run check:citations                 # 17  引用归一化与告警（纯 TS 模块编译后跑）
 cd frontend && npm run check:stream-error              # 21  SSE 解析 + useChat 的 error 分支接线
+cd frontend && npm run check:history                   # 45  历史刷新只在流结束时发生 + 归档认领接线
 ```
 
 Windows 控制台下需先设 `PYTHONIOENCODING=utf-8`，否则 `env_utils.load_env()` 打印告警时会抛 `UnicodeEncodeError`。

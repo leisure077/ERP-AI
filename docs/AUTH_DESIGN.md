@@ -287,10 +287,12 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P0** | ✅ 已完成：两条净化规则（收进 `src/agent/download_paths.py`，三个写入点与读取点共用）+ CORS 精确列表。**未做**：下载根移出源码树、per-user 子目录 —— 前者只是纵深防御，后者依赖 P1 的可信身份，混进同一个 commit 会让改动边界含糊 | 这是当时唯一已确认的"读走 API Key"通道；且不依赖任何身份机制，风险最低、可立刻合 | 后端 4 文件 + 测试 9 项 |
 | **P1** | ✅ 已完成：session 签发与校验（`src/api_view/auth.py` + Mongo `auth_sessions`，只存 token 摘要）；`require_thread_member` 挂到 4 条按 thread_id 取数的路由（history 的 messages/delete + chat 的 state/history），另外 2 条 SSE 路由（stream / resume）在路由体内手动认领；`conversations.thread_id` 唯一索引 + `$setOnInsert` 认领；无主旧数据原子认领；删除级联 + 墓碑。**与设计稿的偏差**：没有删 `ChatRequest.user_id/username`，也没有改前端 —— 这两个字段现在不被信任、不参与判定，但保留在 schema 里以免旧前端一次升级就 422；真正该删的是"信它"这件事，不是字段本身 | 认证先于授权（第 0 节），且 CORS 已在 P0 修好，cookie 才安全 | 后端 6 文件 + 测试 38 项 |
 | **P2** | `download_sandbox_file` / `list_sandbox_files` 改用 `get_sandbox()`；本地回退限定根；`shlex.quote` | 跨用户容器读，依赖 P1 的可信 `user_id` 才有意义 | 1 文件 + 测试 |
+| **P2.5** | ✅ 已完成：身份分配策略收口 —— 废除"首访自动采纳无主会话"、旧数据一次性迁进 `local_archive` 归档桶 + 空侧栏显式认领按钮、`auth_sessions` 签发前回收过期行、前端 `page.tsx` 轮询改成"只在流结束时刷新 + 失败退避"。细节见 6.2 | 它改的是 P1 留下的**分配策略**，不是新的授权面；和 P2 混在一个提交里会让"沙箱归属"与"身份归属"两件事在回滚时拆不开 | 后端 3 源文件 + 3 测试文件；前端 8 文件（含新脚本 `check-history.mjs`） |
 | **P3** | `_safe_get` + 逐跳校验 + GitHub 主机名白名单 + 大小上限 + zip slip | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 1 文件 + 测试 |
 | **P4** | OpenAPI 契约守卫（私有路由必须声明 401/403 且存在 securityScheme）；可选 `X-Service-Key`；MCP token 决策记录 | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 测试 1 文件 |
 
-配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项）
+配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
+P2 之后 336 项，P2.5 之后 **365 项**）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -321,6 +323,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | P0 路径穿越双保险 + CORS 精确化 | **已完成**（含 9 项 HTTP 级测试，全量 266 项 + 记忆层 34 项通过） | `1a449a9` |
 | P1 session + 归属收口（及格线版） | **已完成**（新增 38 项测试：数据层 18 + HTTP 层 20；全量 304 项 + 记忆层 34 项通过） | 本次提交，与 P0 分开 |
 | P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | **已完成**（新增 25 项测试；全量 336 项 + 记忆层 34 项通过；另在真容器上做过 before/after 对照，见 6.1） | 本次提交，与 P0/P1 分开 |
+| P2.5 身份分配收口（废自动抢占 + 本机归档显式认领 + 签发前回收过期行 + 前端轮询收口） | **已完成**（新增 29 项：`test_identity_allocation` 28 + `test_thread_ownership` 1；全量 365 项 + 记忆层 34 项 + 前端 `check:history` 45 项通过；真浏览器与 curl 双路复验，见 6.2） | `6f55883`（后端）+ `be79425`（前端），与 P0/P1/P2 分开 |
 | P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
@@ -333,9 +336,10 @@ P1 的关键语义不只是在假集合上过测试：本轮另起了 `erp-mongo
 上复验 20 项并全部通过 —— `$setOnInsert` 在已存在文档上确实不写 owner、
 `$in: [None, …]` 确实同时匹配"字段缺失"和占位值、`thread_id` 唯一索引确实以
 `DuplicateKeyError` 挡住重复插入、删除级联确实跨到 `checkpointing_db` 清掉 32+67 条且残留归零。
-真实数据里 9 条会话有 7 条带占位 owner（会被首个访问者认领），另外 2 条
+真实数据里 9 条会话有 7 条带占位 owner（当时会被首个访问者认领；P2.5 之后改为归档 + 显式认领），另外 2 条
 （`t-grader-fix-001` / `t-grader-write-001`，owner 是 `review_probe_user` / `write_probe_user`）
-是早先评测探针留下的，不属于任何真实用户 —— 要清要留是数据决定，不是代码决定。
+是早先评测探针留下的，**非真实用户数据** —— 要清要留是数据决定，不是代码决定。
+P2.5 的处置决定是**原样保留、只在文档标注**（理由与归属分布见 6.2）。
 探针结束后已把被认领行逐条还原、集合计数回基线（9/8/8/11/2 与 401/816），`erp-mongodb` 停用。
 
 **~~仍未验证的一件事~~ —— 2026-10-24 已在真浏览器里关闭**：cookie 经 `next.config.ts` 的 rewrite
@@ -346,7 +350,7 @@ P1 的关键语义不只是在假集合上过测试：本轮另起了 `erp-mongo
 （`Response.set_cookie` 在依赖里对返回 `StreamingResponse` 的路由会被 FastAPI 丢弃）在真实链路上成立。
 归属过滤的删除也在浏览器里点过：级联返回 checkpoints / writes 若干、事后残留 0、墓碑写入。
 
-**这次验证顺带暴露的一件事（已挂待办，不在 P2 前动）**：零登录自动签发 + "首个访问者采纳未认领会话"
+**这次验证顺带暴露的一件事（已挂待办，不在 P2 前动 → 已于 P2.5 收口，见 6.2）**：零登录自动签发 + "首个访问者采纳未认领会话"
 这两条合起来，会让**同一台机器上的每一次探测都领一个新身份**。实测样本：一个页面加载 + 两次手工
 `fetch` 在 18 秒内签出 3 个身份，其中先到的那个把 7 条历史会话整体采纳走了，后到的两个看到空侧栏。
 后果不是越权（别人拿不到你的会话，占位 owner 只会被采纳一次），而是**归属不稳定 + `auth_sessions`
@@ -425,6 +429,107 @@ Live 工具级验证：用户 A 经 `SandboxBackendProxy` 取到 230400B 并落�
   临时路径再跑固定命令 —— 入参是**待执行代码**本身，没有"路径注入"可谈，也不该
   对它们做 `;`/`|` 之类的通用危险字符拒绝（合法代码里就有这些字符）。本轮没动，
   记在这里是为了下一轮别把它们当漏洞改。
+
+### 6.2 P2.5 实施记录（2026-10-24）：身份分配策略收口
+
+收口的是第 6 节末那条"已挂待办"：**零登录自动签发 + 首个访问者自动采纳无主会话**这两件事叠在一起，
+让本机历史上任何一次不带 cookie 的请求都能把整台机器的对话记录认领走。P1 挡住了"别人看你的会话"，
+但没挡住"你自己被换掉"。
+
+**两次实测复现（不是推演）**：
+
+| 时间 | 发生了什么 |
+|---|---|
+| 10:51:19 | 一次页面加载在 **86ms 内签出两个身份**（`u_75ae25e34e38` @ .270、`u_60b2224c2727` @ .356；第二次调用推测是 dev 下 StrictMode 双跑 effect），先到的那个把 7 条占位会话整体采纳走；10:51:37 一次手工 `fetch` 又签出第三个 `u_558a9e6cbbfd`，看到的是空侧栏 |
+| 11:06:25 | **单个**无 cookie 请求 → 新身份 `u_93543cbff01a` 再次把 7 条占位会话整体采纳走，事后按 uid 逐条还原 |
+
+后果不是越权（外人拿不到），而是**归属不稳定 + `auth_sessions` 只增不减**：每次还原归属都等于
+给下一次抢占清空靶子。附带发现的第二个问题是前端：`page.tsx` 把每次渲染都新建的 `history` 对象放进
+effect 依赖，且命中分支没写回 `wasStreaming.current`，条件恒真 → 自我维持的 **1 请求/秒**轮询
+（实测 10 次/10 秒），每一发都可能再领一个身份。
+
+**用户已确认的三条决策**：
+
+1. 认领方式 = **空侧栏时给一个显式「认领本机旧会话」按钮**。明确否掉了两个替代方案：
+   "首个无 cookie 请求直接拿走设备历史"（等于回到 P1 之前），以及"只留 CLI/token 通道归档"
+   （零登录 UX 下没人能按）。
+2. `auth_sessions` 膨胀 = **本轮就修**：签发前顺手删掉 `last_seen_at` 早于 cookie TTL 的行，
+   并给 `last_seen_at` 建索引。
+3. 探针会话 `t-grader-fix-001` / `t-grader-write-001` = **原样保留，只在文档里标注「非真实用户数据」**，
+   不做真删。理由：真删级联要写 `thread_id`，写错一个就不可逆；而它们既不参与任何测试断言，
+   也不属于任何可登录身份。
+
+**后端改了四处**（`6f55883`，与 P0/P1/P2 分属不同提交）：
+
+- `ADOPTED_LEGACY` 这个返回值**整个删掉**（有测试专门断言符号不再存在），
+  `claim_conversation` 只剩 `$setOnInsert` 原子插入 + "读到别人名下就 CONFLICT"；
+  列表接口 `get_conversations` 退化成一句 `find({"user_id": user_id})` —— 不再有任何扫描会写 owner。
+  认领词表收为 `CLAIM_OK = {CLAIMED_NEW, ALREADY_OWNER}`。
+- 旧数据一次性迁移：`archive_legacy_conversations()` 只碰 `LEGACY_OWNERS = ("default_user", "user-001")`
+  和 **缺失 owner** 两类，把它们挂到 `LOCAL_ARCHIVE_OWNER = "local_archive"` 名下并写 `archived_at`。
+  这个桶不是可登录身份（没有 session 行、也没法领），任何新身份看到的都是空侧栏。
+  迁移在 `_ensure_resources` 与两条归档路由里各调一次且自带幂等标志 —— 因为 history 路由根本不经过
+  `_ensure_resources`（这一点是踩出来的：最初路由里写的是 `initialize()`，测试把私有方法 mock 掉之后
+  迁移静默不跑，`available` 永远回 0）。
+- 显式认领：`claim_archive_conversations(user_id)` 过滤条件写死 `user_id == LOCAL_ARCHIVE_OWNER`，
+  所以转账天然 **once-per-doc**、自清空；空串和 `local_archive` 自己被拒绝。配套
+  `GET /api/history/archive`（**只回数不给内容**，GET 永不改归属）与 `POST /api/history/archive/claim`。
+- 过期回收：`purge_expired_auth_sessions()` 在 `resolve_identity` 铸造新身份**之前**执行，
+  TTL 与 cookie `Max-Age` 同源（`AUTH_SESSION_TTL_SECONDS`，有测试钉住两者相等），
+  比较的是 ISO 字符串的字典序 —— 与写入时用的 `datetime.now().isoformat()` 同格式才成立。
+
+**前端改了四处**（`be79425`，8 个文件；另两处是新增的验证脚本 `check-history.mjs` 与它的 npm 入口）：
+刷新策略抽成可测的纯模块 `src/lib/historyPolicy.ts`
+（`shouldRefreshAfterStream(prev, cur)` 只在 true→false 那条边为真，失败才退避 3s→6s→…封顶 30s、
+上限 6 次）；`page.tsx` 的 effect 只依赖 `chat.streaming` 与 `history.refresh`，
+并**在 early return 之前**写回 `wasStreaming.current`；`useHistory` 只在 `data.length === 0` 时才去问
+归档数量，成功即清零失败计数并取消挂起的定时器；侧栏空态卡片（`HistoryList` / `Sidebar`）
+在 `archiveAvailable > 0` 时显示「认领为本机历史」，点击 → POST → 重新拉列表 → 卡片消失。
+
+**验证（数字都是实跑）**：
+
+- 离线基线 336 → **365** OK（`test_identity_allocation` 新增 28 项 + `test_thread_ownership` 净增 1 项），
+  记忆层 34 项单独跑亦绿；前端 `check:history` **45** 项、`check:stream-error` 21、`check:citations` 17，
+  `tsc --noEmit` 干净。
+- **反向对照六次，逐个拆守卫**：把采纳扫描塞回列表接口 → 10 红；把抢占分支塞回 `claim_conversation` →
+  5 红；去掉签发前的回收 → 1 红；去掉路由里的迁移保证 → 3 红；`page.tsx` 的 effect 改回旧写法 → 4 红；
+  重试改回无条件 3 秒 → 3 红。全部还原后重跑全绿。
+- 真 Mongo 语义在独立库 `erp_agent_p25_probe` 上复验后删库（`erp_agent` 计数全程 9 未变）：
+  `$in: [None, …]` 同时匹配缺失字段、`update_many` 的 `modified_count`、ISO 字符串 `$lt`、
+  `last_seen_at` 与 `thread_id` 两个索引都确认成立。
+  探针脚本用 Motor 的 `db.drop_database()` 会抛 `TypeError: MotorCollection object is not callable`
+  （Motor 把它当子集合属性），`AsyncIOMotorClient` 上也没有 `drop_database`，清场必须用同步 `MongoClient`。
+- 真浏览器：改造后页面空闲只发 **2 次** `/api/history` 然后归零（原来是 ~1 次/秒）；
+  认领卡片显示 7，点一次 → POST 200 → 侧栏 7 条、卡片消失；
+  DB 审计链是 `archived_at 13:13:16` → `claimed_at 13:14:29`，归属身份 `u_4234d291e643`。
+- 陌生人视角（curl 不带 cookie）：历史为空、读他人 thread 的消息/状态都 404、`available: 0`、
+  `claimed: 0` —— 没有任何继承路径。
+- 环境收尾：`auth_sessions` 从 5 行（1 个浏览器身份 + 4 个 curl 身份）清到 1 行，
+  索引为 `_id_` + `last_seen_at_1`；最终 owner 分布 `{u_4234d291e643: 7, review_probe_user: 1, write_probe_user: 1}`，
+  `local_archive` 剩余 0，`conversations` 总数仍是 9。两个 `*_probe_user` 就是上面标注保留的评测探针，
+  **非真实用户数据**，也不在任何可登录身份名下。
+
+**P2.5 引入的新取舍（必须知道）**：归属现在完全绑在浏览器那个 `erp_sid` cookie 上。
+清 cookie、或把那行 session 删掉，7 条会话就属于一个**再也进不去的身份** —— 归档桶已经空了，
+按钮不会再出现，**没有自愈路径**。恢复只能手工改库，例如：
+
+```bash
+docker exec erp-mongodb mongosh --quiet --eval '
+  db.getSiblingDB("erp_agent").conversations.updateMany(
+    {user_id: "u_4234d291e643"},
+    {$set: {user_id: "<新身份>", reclaimed_at: (new Date()).toISOString()}})'
+```
+
+（先在新浏览器里发一次请求拿到新身份，再执行；`mongosh` 在容器内可用，上面这条已实测连通。）
+这是"零登录 + 不做多用户"两条决策叠加后的必然代价，不是回归缺陷 —— 但如果以后要上真账号体系，
+这里就是第一个要拆的地方。
+
+**P2.5 未做、留在待办的相邻项**：
+
+- 每用户下载子目录（`DOWNLOAD_DIR / user_id / filename`）仍未做，与 P0/P2 同源的那条待办一样挂着。
+- `t-grader-*` 两条探针的处置只到"文档标注"层，数据本身没动（按用户决策）。
+- 浏览器身份的备份/迁移（换机器、换浏览器 = 换身份）没有任何机制，属多用户需求，明确不在及格线内。
+
 
 
 
