@@ -548,9 +548,13 @@ def install_skill(url: str, skill_name: str = "") -> str:
 def _normalize_github_url(url: str) -> str:
     """将 GitHub 仓库页面 URL 自动转换为 ZIP 下载链接"""
     # 匹配 GitHub 仓库 URL 的正则表达式
-    # 格式: https://github.com/owner/repo 或 https://github.com/owner/repo/tree/branch/path
+    # 格式: https://github.com/owner/repo 或 https://github.com/owner/repo/tree/branch[/path...]
+    # 注意 group(3) 后面的路径部分必须是**可选**的（(?:/.*)?）：
+    # 旧写法把它写成必选，导致 /tree/<branch> 这种"只给分支不给子目录"的形态整体匹配不上，
+    # group(3) 为 None，分支被静默丢弃并回落到 main —— 用户要的分支装成了默认分支。
+    # 分支名取 tree/ 后的第一段（ref 里含斜杠的仓库属少数，宁可装错回落也不猜整段路径）。
     match = re.match(
-        r"https?://github\.com/([^/]+)/([^/]+)(?:/tree/([^/]+)(/.+))?",
+        r"https?://github\.com/([^/]+)/([^/]+)(?:/tree/([^/]+)(?:/.*)?)?",
         url,
     )
     if match:
