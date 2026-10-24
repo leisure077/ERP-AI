@@ -5,6 +5,8 @@
 - **零登录 UX 保留**：请求没有 cookie 时后端直接签一个身份，不回 401、不弹登录页。
   这个便利性明确建立在"只有本机能连 8000"这个前提上 —— 哪天 8000 改回 0.0.0.0，
   或者上了公网，这里就自动变成一个"谁来都发一个身份"的开放注册口。
+  P2.5 收口后，新签的身份**只带一个空历史**：签发动作不再附带任何既有会话，
+  旧数据必须先由用户点"认领本机旧会话"才会换 owner。
 - **身份由服务端说了算**：cookie 里只有一个随机 session token，user_id 存在 Mongo 的
   `auth_sessions` 里，由服务端查出来。body/query 里的 `user_id` 一律不再参与判定，
   客户端声明身份这件事到此为止。
@@ -24,7 +26,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, Response
 
-from .agent_loader import CLAIM_OK, agent_loader
+from .agent_loader import AUTH_SESSION_TTL_SECONDS, CLAIM_OK, agent_loader
 from ..agent.log_utils import web_logger
 
 # cookie 名。故意不含项目语义，方便以后换实现时不误导排障。
@@ -32,7 +34,9 @@ COOKIE_NAME = "erp_sid"
 
 # 零登录场景下 cookie 就是"你之前那些会话"的唯一凭据：太短会莫名其妙丢历史，
 # 太长（浏览器上限级别）在单机交付里没有实际收益。400 天是 Chrome 的实际上限。
-COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 400
+# 值与库里的 session TTL 同源（agent_loader）：两边不是同一个数的话，
+# 要么库里还留着能用但浏览器不再发送的行，要么 cookie 还活着但后端已经查不到身份。
+COOKIE_MAX_AGE_SECONDS = AUTH_SESSION_TTL_SECONDS
 
 
 @dataclass
@@ -63,6 +67,13 @@ async def resolve_identity(request: Request) -> Identity:
     "cookie 有但库里查不到"也当新访客处理（不 401）：session 集合被清、
     换库、或者用户手动删了 cookie 文件都会走到这里，而这套 UX 里没有"重新登录"
     这个动作可给。代价是老 cookie 持有者看不到自己旧会话 —— 与零登录本身同一取舍。
+
+    新签之前顺手删一次过期 session（`purge_expired_auth_sessions`）：这条路径是
+    唯一一个会往 `auth_sessions` 里加行的地方，把清理挂在"加行"旁边，
+    表就不会跟着访客数单调增长。
+
+    签新身份**不会**带来任何旧会话：P2.5 起占位 owner 的历史已经归档，
+    认领只能由用户显式点击（见 `/api/history/archive/claim`）。
     """
     token = request.cookies.get(COOKIE_NAME)
     if token:
@@ -70,6 +81,7 @@ async def resolve_identity(request: Request) -> Identity:
         if user_id:
             return Identity(user_id)
 
+    await agent_loader.purge_expired_auth_sessions()
     new_token = secrets.token_urlsafe(32)
     user_id = _new_user_id()
     await agent_loader.create_auth_session(_token_hash(new_token), user_id)
@@ -123,9 +135,10 @@ async def require_thread_member(
 ) -> str:
     """FastAPI 依赖：当前身份必须拥有 `thread_id`，否则 404。
 
-    放行三种情形（见 `AgentLoader.claim_conversation`）：新会话由当前身份原子认领、
-    本来就是当前身份的、以及旧数据里的占位 owner 被原子认领。
-    拒绝的两种（别人的会话 / 已删除的会话）都返回 404，不区分。
+    只放行两种情形（见 `AgentLoader.claim_conversation`）：会话是本次由当前身份
+    新建并认领的，或者本来就是当前身份的。
+    拒绝的三种（别人的会话 / 已删除 / 还挂在本机归档名下）都返回 404，不区分 ——
+    归档态尤其不能区分：那等于告诉访问者"这台机器上有 N 条旧会话，再来几次试试"。
     """
     identity = await resolve_identity(request)
     attach_identity_cookie(response, identity)

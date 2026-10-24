@@ -11,8 +11,9 @@
    提交审批结果。
 
 第 1、2 条必须拿真实的 Mongo 更新语义来测才有意义，所以文件里带了一个
-最小假集合：它只实现本项目真正用到的 `$set` / `$setOnInsert` / `$in` / upsert
-语义，够把"后写覆盖 owner"这类错误暴露出来，不是拿来糊弄断言的空壳。
+最小假集合：它只实现本项目真正用到的 `$set` / `$setOnInsert` / `$in` / `$lt` /
+`update_many` / `count_documents` / upsert 语义，够把"后写覆盖 owner"这类错误
+暴露出来，不是拿来糊弄断言的空壳。
 """
 from __future__ import annotations
 
@@ -22,7 +23,6 @@ from unittest.mock import AsyncMock, patch
 
 from src.api_view import agent_loader as agent_loader_module
 from src.api_view.agent_loader import (
-    ADOPTED_LEGACY,
     ALREADY_OWNER,
     CLAIM_OK,
     CONFLICT,
@@ -49,14 +49,21 @@ def _matches(doc: dict, filter_: dict) -> bool:
     for field, condition in filter_.items():
         value = doc.get(field)
         if isinstance(condition, dict):
-            if "$in" not in condition:
-                raise AssertionError(f"假集合未实现的操作符: {sorted(condition)}")
-            # Mongo 的 $in 里放 None 会同时匹配"字段缺失"，老数据正是这种情况
-            allowed = condition["$in"]
-            if value is not None and value not in allowed:
-                return False
-            if value is None and None not in allowed:
-                return False
+            unknown = set(condition) - {"$in", "$lt"}
+            if unknown:
+                raise AssertionError(f"假集合未实现的操作符: {sorted(unknown)}")
+            if "$in" in condition:
+                # Mongo 的 $in 里放 None 会同时匹配"字段缺失"，老数据正是这种情况
+                allowed = condition["$in"]
+                if value is not None and value not in allowed:
+                    return False
+                if value is None and None not in allowed:
+                    return False
+            if "$lt" in condition:
+                # 只用于 auth_sessions.last_seen_at：ISO 字符串字典序 == 时间序。
+                # 字段缺失在真 Mongo 里也不满足 $lt，这里保持一致。
+                if value is None or not (value < condition["$lt"]):
+                    return False
         elif value != condition:
             return False
     return True
@@ -105,6 +112,21 @@ class FakeCollection:
         self._apply(doc, update, insert=True)
         self.docs[key] = doc
         return _Result(matched=0, modified=0, upserted_id=key)
+
+    def update_many(self, filter_: dict, update: dict):
+        """按条件批量改，`modified_count` 只数真的变了的那些。
+
+        归档迁移与显式认领全靠这个计数：`update_many` 的过滤条件就是"能不能被
+        这次转移碰到"，把 owner 改掉之后它不再匹配同一条件 —— 所以点第二次是 0。
+        """
+        modified = 0
+        for doc in self.docs.values():
+            if _matches(doc, filter_) and self._apply(doc, update, insert=False):
+                modified += 1
+        return _Result(matched=modified, modified=modified)
+
+    def count_documents(self, filter_: dict) -> int:
+        return sum(1 for doc in self.docs.values() if _matches(doc, filter_))
 
     def delete_many(self, filter_: dict):
         doomed = [k for k, doc in self.docs.items() if _matches(doc, filter_)]
@@ -161,6 +183,12 @@ class FakeMotorCollection:
     async def update_one(self, filter_, update, upsert=False):
         return self._c.update_one(filter_, update, upsert)
 
+    async def update_many(self, filter_, update):
+        return self._c.update_many(filter_, update)
+
+    async def count_documents(self, filter_):
+        return self._c.count_documents(filter_)
+
     async def delete_many(self, filter_):
         return self._c.delete_many(filter_)
 
@@ -211,6 +239,9 @@ def make_loader():
     loader._checkpointer = FakeCheckpointer()
     loader._store = FakeStore()
     loader._ensure_resources = AsyncMock()
+    # 迁移在真实进程里只跑一次；每个用例都得让它可再跑一次，否则
+    # 断言"归档后列表为空"的用例会受上一个用例留下的标记影响。
+    loader._legacy_archived = False
     return loader
 
 
@@ -247,24 +278,28 @@ class TestClaimConversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.conversations.docs["t-1"]["user_id"], "u_alice")
         self.assertEqual(self.db.conversations.docs["t-1"]["title"], "改个标题顺便夺权")
 
-    async def test_legacy_placeholder_is_adopted_exactly_once(self):
-        """旧数据 owner 是硬编码的 user-001：按无主对待，但只能被认领一次。"""
+    async def test_legacy_placeholder_is_not_adopted_anymore(self):
+        """P2.5：owner=user-001 的旧会话不再被第一个访问者抢走。
+
+        这条是"废除自动抢占"的正向断言 —— 拆掉守卫（把 claim_conversation 里的
+        占位分支加回来）它会立刻变红。旧数据该走的是归档 + 显式认领，
+        见 test_identity_allocation.py。
+        """
         self.db.conversations.put({
             "thread_id": "t-old",
             "user_id": "user-001",
             "updated_at": "2026-10-01T00:00:00",
         })
         first = await self.loader.claim_conversation("t-old", "u_alice")
-        second = await self.loader.claim_conversation("t-old", "u_mallory")
-        self.assertEqual(first, ADOPTED_LEGACY)
-        self.assertEqual(second, CONFLICT)
-        self.assertEqual(self.db.conversations.docs["t-old"]["user_id"], "u_alice")
+        self.assertEqual(first, CONFLICT)
+        self.assertEqual(self.db.conversations.docs["t-old"]["user_id"], "user-001")
 
-    async def test_missing_owner_field_is_treated_as_unowned(self):
+    async def test_missing_owner_field_is_not_claimable(self):
+        """缺 owner 的脏数据同样拒绝：没有"字段为空所以算无主"的捷径。"""
         self.db.conversations.docs["t-bare"] = {"thread_id": "t-bare"}
         claim = await self.loader.claim_conversation("t-bare", "u_alice")
-        self.assertEqual(claim, ADOPTED_LEGACY)
-        self.assertEqual(self.db.conversations.docs["t-bare"]["user_id"], "u_alice")
+        self.assertEqual(claim, CONFLICT)
+        self.assertNotIn("user_id", self.db.conversations.docs["t-bare"])
 
     async def test_repeated_claim_by_owner_is_not_conflict(self):
         await self.loader.claim_conversation("t-1", "u_alice")
@@ -297,7 +332,7 @@ class TestClaimConversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.loader.claim_conversation("t-1", ""), CONFLICT)
 
 
-class TestConversationListAdoption(unittest.IsolatedAsyncioTestCase):
+class TestConversationListIsolation(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.loader = make_loader()
         self.db = FakeDB()
@@ -318,13 +353,26 @@ class TestConversationListAdoption(unittest.IsolatedAsyncioTestCase):
             "updated_at": "2026-10-20",
         })
 
-    async def test_legacy_rows_become_visible_to_first_identity(self):
-        """加鉴权后旧演示会话不能凭空消失：无主行由第一个访问者认领并出现在列表里。"""
-        rows = await self.loader.get_conversations("u_alice")
-        self.assertEqual({r["thread_id"] for r in rows}, {"t-0", "t-1", "t-2"})
+    async def test_legacy_rows_are_invisible_to_a_new_identity(self):
+        """P2.5：列表接口不再扫占位 owner —— 新身份打开侧栏就该是空的。
 
-    async def test_second_identity_sees_nothing_borrowed(self):
+        旧断言是 `{t-0,t-1,t-2}`（"第一个看到的人认领"），把它反过来写才是这次的
+        验收点：守卫一旦被拆回自动采纳，这个集合会重新变非空。
+        """
+        rows = await self.loader.get_conversations("u_alice")
+        self.assertEqual(rows, [])
+
+    async def test_listing_does_not_write_owner(self):
+        """读列表这个动作本身必须不改数据：以前它每读一次就 claim 一次。"""
+        before = {
+            t: d["user_id"] for t, d in self.db.conversations.docs.items()
+        }
         await self.loader.get_conversations("u_alice")
+        await self.loader.get_conversations("u_mallory")
+        after = {t: d["user_id"] for t, d in self.db.conversations.docs.items()}
+        self.assertEqual(before, after)
+
+    async def test_owner_still_sees_only_their_own_rows(self):
         rows = await self.loader.get_conversations("u_bob")
         self.assertEqual({r["thread_id"] for r in rows}, {"t-owned"})
 

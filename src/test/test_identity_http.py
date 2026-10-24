@@ -21,7 +21,6 @@ from fastapi.testclient import TestClient
 
 from src.api_view import agent_loader as agent_loader_module
 from src.api_view.agent_loader import (
-    ADOPTED_LEGACY,
     ALREADY_OWNER,
     CLAIM_OK,
     CLAIMED_NEW,
@@ -241,27 +240,32 @@ class TestOwnershipGating(ApiTestCase):
         self.assertEqual(resp.status_code, 404)
         self.assertNotIn("t-gone", self.db.conversations.docs)
 
-    def test_legacy_thread_is_adopted_on_first_read(self):
-        """旧演示数据（owner=user-001）加鉴权后不会消失：首次读取由该身份认领。"""
+    def test_legacy_thread_is_not_adopted_by_first_read(self):
+        """P2.5：带旧 thread_id 来读就是 404，读取动作不再改 owner。
+
+        这条替代了原来的"旧演示数据首次读取由该身份认领"。自动采纳之所以要拆：
+        cookie 一丢就签新身份，而"打开旧会话"这一个动作等于整台机器的历史易主。
+        """
         token, user_id = self.new_identity()
         self.seed_thread("t-old", "user-001")
         self.use_identity(token)
         with patch.object(LOADER, "get_display_messages", AsyncMock(return_value=[])):
             resp = self.client.get("/api/history/t-old/messages")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(self.db.conversations.docs["t-old"]["user_id"], user_id)
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(self.db.conversations.docs["t-old"]["user_id"], "user-001")
 
-    def test_adopted_legacy_thread_rejects_second_identity(self):
-        """认领是排他的：B 再来读同一条旧会话必须 404，不能两个人都当自己的。"""
+    def test_legacy_thread_still_rejected_after_a_previous_visitor(self):
+        """反向对照的形状：不管之前有没有别人访问过，占位 owner 都不是"谁先来谁的所有权"。"""
         first_token, _ = self.new_identity()
         self.seed_thread("t-old2", "default_user")
         self.use_identity(first_token)
         with patch.object(LOADER, "get_display_messages", AsyncMock(return_value=[])):
-            self.assertEqual(self.client.get("/api/history/t-old2/messages").status_code, 200)
+            self.assertEqual(self.client.get("/api/history/t-old2/messages").status_code, 404)
             second_token, _ = self.new_identity()
             self.use_identity(second_token)
             resp = self.client.get("/api/history/t-old2/messages")
         self.assertEqual(resp.status_code, 404)
+        self.assertEqual(self.db.conversations.docs["t-old2"]["user_id"], "default_user")
 
     def test_the_same_routes_are_reachable_for_the_owner(self):
         """反向对照：上面那批 404 是"拒绝"造成的，不是路由压根没接上。
@@ -303,11 +307,18 @@ class TestOwnershipGating(ApiTestCase):
                 self.assertEqual(status, 200, f"{label} 对拥有者也返回了 {status}，路径没接上")
 
     def test_claim_result_vocabulary_matches_the_gate(self):
-        """放行集合与拒绝值必须成对更新：加新状态时这条会红，提醒同时改判定。"""
-        self.assertEqual(
-            CLAIM_OK, frozenset({CLAIMED_NEW, ALREADY_OWNER, ADOPTED_LEGACY})
-        )
+        """放行集合与拒绝值必须成对更新：加新状态时这条会红，提醒同时改判定。
+
+        P2.5 的验收点在第二、三行：`ADOPTED_LEGACY` 这个**放行情形**必须整个不存在，
+        而不是"还存在但没进 CLAIM_OK"——留着它，任何一处忘记更新的调用点
+        （比如以后新增的第三个流式路由）就会重新把自动抢占带回放行路径。
+        """
+        self.assertEqual(CLAIM_OK, frozenset({CLAIMED_NEW, ALREADY_OWNER}))
         self.assertEqual(CLAIM_OK.isdisjoint({CONFLICT, DELETED}), True)
+        self.assertFalse(
+            hasattr(agent_loader_module, "ADOPTED_LEGACY"),
+            "自动采纳旧会话的放行情形又回来了",
+        )
 
 
 class TestCitationsAreTierB(ApiTestCase):
