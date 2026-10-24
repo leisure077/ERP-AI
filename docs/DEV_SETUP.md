@@ -63,7 +63,7 @@ MCP Server 必须先于后端 —— Agent 初始化时要连它加载工具，�
 ```bash
 python -m src.mcp_server.server_main      # 127.0.0.1:9000
 python -m src.api_view.web_main           # 127.0.0.1:8000
-cd frontend && npm run dev                # :3000
+cd frontend && npm run dev                # 127.0.0.1:3000
 ```
 
 两个后端进程都只绑 IPv4 回环。`/api/history`、`/api/citations`、`/api/chat` 已有服务端签发的
@@ -74,6 +74,13 @@ session cookie（零登录：没有 cookie 时后端自动领一个身份，不�
 身份这件事对本地开发有一个直接影响：**清 cookie 就等于换了一个人**，之前那些会话不会出现在
 列表里（它们仍属于旧身份，只有旧身份能看到）。调试时想"重置用户"就清 cookie，
 想找回旧会话就换回原浏览器；库里 `auth_sessions` 只存 token 的 SHA-256，删那一行即撤销登录态。
+
+前端这一行**必须带 `-H 127.0.0.1`**（`npm run dev` / `npm run dev:webpack` 已经把它写进脚本，
+所以照本文件敲就行）。`next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，而 `next.config.ts` 把
+`/api/*` rewrite 到 `127.0.0.1:8000` —— 于是同网段的设备不用凭证就能打到后端，
+后端还会顺手给它签一个身份（零登录的既定取舍）。这条链路有专门两条测试钉住：
+`test_bind_loopback.TestFrontendDevBind` 检查脚本里的 `-H`，并扫 README / 本文档，
+只要出现不带 `-H` 的 `next dev` 就变红。
 
 前端若启动失败，见下面「已知环境问题」第 2 条。
 
@@ -94,7 +101,7 @@ python -m unittest src.test.test_citation_resolver      # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集冻结性
 python -m unittest src.test.test_hybrid_review          # 15  混合审查路由
 python -m unittest src.test.test_resume_contract        # 3   前后端请求体契约
-python -m unittest src.test.test_bind_loopback          # 6   监听地址与裸 localhost
+python -m unittest src.test.test_bind_loopback          # 8   监听地址（后端/MCP/前端 dev server）与裸 localhost
 python -m unittest src.test.test_download_traversal     # 9   下载路径穿越与 CORS 来源
 python -m unittest src.test.test_thread_ownership       # 18  归属原子认领与删除级联
 python -m unittest src.test.test_identity_http          # 20  cookie 身份 + 越权 404（HTTP 层）
@@ -104,7 +111,7 @@ python -m unittest src.test.test_stream_error_contract   # 5   SSE 带内 error 
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **309 项**（2026-10-24 实测），另有记忆层 34 项：
+发现式全量运行是 **311 项**（2026-10-24 实测），另有记忆层 34 项：
 
 ```bash
 python -m unittest discover -s src/test -t .
@@ -145,7 +152,7 @@ python -m evals.review_routing.run --dataset v2 --output evals/review_routing/re
 
 ```bash
 cd frontend
-NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack
+NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack -H 127.0.0.1
 # 打开 http://localhost:3000/?fixture=citation
 ```
 
@@ -161,7 +168,7 @@ NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack
    `Failed to write app endpoint /page`，根因是 PostCSS 子进程
    `node exited ... 0xc0000142`。与业务代码无关，改用 webpack：
    ```bash
-   npx next dev --webpack
+   npx next dev --webpack -H 127.0.0.1
    ```
    `npx next build` 与 `npx tsc --noEmit` 不受影响。
 

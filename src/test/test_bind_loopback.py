@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -136,6 +137,61 @@ class TestClientUrlIsIPv4(unittest.TestCase):
             WILD_BINDS - {""},
             "本机 .env 显式把 MCP_HOST 设成了全网卡",
         )
+
+
+class TestFrontendDevBind(unittest.TestCase):
+    """前端 dev server 也必须只绑回环。
+
+    `next dev` 不带 `-H` 时监听的是 **0.0.0.0:3000**，而 `next.config.ts` 把 `/api/*`
+    rewrite 到 `127.0.0.1:8000` —— 等于替后端开了一张可达的网卡。同网段的设备打过来时
+    不需要知道任何凭证：后端在无 cookie 时自动签身份（P1 的既定取舍），于是它连上就能领到
+    一个身份、进而采纳那批未认领的历史会话。绑回环是 P1"只有本机能连 8000"这个前提的一部分，
+    少收口一处（3000）就等于把另一处（8000）的收口绕开了。
+    """
+
+    SCRIPTS = ("dev", "dev:webpack", "start")
+
+    def _scripts(self) -> dict:
+        pkg = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+        return pkg["scripts"]
+
+    def test_dev_and_start_pin_numeric_loopback(self):
+        scripts = self._scripts()
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                cmd = scripts.get(name)
+                self.assertIsNotNone(cmd, f"frontend/package.json 缺少 scripts.{name}")
+                m = re.search(r"-H\s+(\S+)", cmd or "")
+                self.assertIsNotNone(
+                    m,
+                    f"scripts.{name} 没有 -H：next 默认绑 0.0.0.0，"
+                    "同网段可经 /api rewrite 打到后端并领到一个身份",
+                )
+                self.assertEqual(m.group(1), "127.0.0.1")
+
+    def test_docs_do_not_teach_a_wild_dev_command(self):
+        """文档代码块里直接敲的 next dev 必须带 -H，否则照着文档做就是错的。
+
+        只扫 ``` 围栏里的命令，正文里提到 `next dev` 的句子不算命令。
+        只扫 README 与 DEV_SETUP：`npm run dev` 这种引用脚本的写法不用管，
+        -H 已经在脚本里并由上一条测试钉住；CHECKLIST 是历史记录，不在守护范围。
+        """
+        for relpath in ("README.md", "docs/DEV_SETUP.md"):
+            text = (ROOT / relpath).read_text(encoding="utf-8")
+            in_block = False
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("```"):
+                    in_block = not in_block
+                    continue
+                if not in_block or "next dev" not in line or "npm run dev" in line:
+                    continue
+                with self.subTest(file=relpath, line=lineno):
+                    self.assertIn(
+                        "-H 127.0.0.1",
+                        line,
+                        f"{relpath}:{lineno} 的 dev 命令没有 -H 127.0.0.1："
+                        "`next dev` 不带 -H 时绑 0.0.0.0",
+                    )
 
 
 if __name__ == "__main__":

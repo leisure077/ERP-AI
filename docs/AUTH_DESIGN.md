@@ -324,6 +324,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
+| 部署边界：前端 dev server 监听地址 | **已改**：`npm run dev` 现在是 `next dev -H 127.0.0.1`。此前 `next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，同网段设备可经同源 rewrite 打到 `127.0.0.1:8000` 的 `/api/*` 并**领到一个身份**（第 5 节第 1 条的前提被架空）。改完 `netstat` 只剩 `127.0.0.1:3000`，localhost 与 127.0.0.1 两条访问均 200 | `npm run dev` 脚本 |
 
 P1 需要的那个"删除不彻底"残留量**已补测完成**（方法见 1.4，
 结论：每个被删会话残留 100 条文档，且分布在另一个库 `checkpointing_db`）。
@@ -337,7 +338,20 @@ P1 的关键语义不只是在假集合上过测试：本轮另起了 `erp-mongo
 是早先评测探针留下的，不属于任何真实用户 —— 要清要留是数据决定，不是代码决定。
 探针结束后已把被认领行逐条还原、集合计数回基线（9/8/8/11/2 与 401/816），`erp-mongodb` 停用。
 
-**仍未验证的一件事**（需要浏览器在场）：cookie 经 `next.config.ts` 的 rewrite 能否原样回到浏览器。
-后端侧已测（Set-Cookie 与 HttpOnly/SameSite 都在），前端一行代码都没改（同源 fetch 默认带 cookie），
-但 Next 转发 `Set-Cookie` 这一段只有真机点一遍才算数。
+**~~仍未验证的一件事~~ —— 2026-10-24 已在真浏览器里关闭**：cookie 经 `next.config.ts` 的 rewrite
+能否原样回到浏览器。判据不是"看到了 `Set-Cookie`"（fetch 读不到这个响应头，HttpOnly 更是），
+而是**对照组**：同一个页面上带 cookie 的 `GET /api/history` 返回 7 条、`credentials:'omit'` 返回 0 条；
+`GET /api/messages/<已归属>` 200、`omit` 时 404。`POST /api/chat/stream` 也是 200 + `text/event-stream`，
+且它认领的新会话与那 7 条同属一个身份 —— 说明"SSE 路由必须自己贴 cookie"这条非常规写法
+（`Response.set_cookie` 在依赖里对返回 `StreamingResponse` 的路由会被 FastAPI 丢弃）在真实链路上成立。
+归属过滤的删除也在浏览器里点过：级联返回 checkpoints / writes 若干、事后残留 0、墓碑写入。
+
+**这次验证顺带暴露的一件事（已挂待办，不在 P2 前动）**：零登录自动签发 + "首个访问者采纳未认领会话"
+这两条合起来，会让**同一台机器上的每一次探测都领一个新身份**。实测样本：一个页面加载 + 两次手工
+`fetch` 在 18 秒内签出 3 个身份，其中先到的那个把 7 条历史会话整体采纳走了，后到的两个看到空侧栏。
+后果不是越权（别人拿不到你的会话，占位 owner 只会被采纳一次），而是**归属不稳定 + `auth_sessions`
+只增不减**：清掉 session 行之后，浏览器仍持有旧 token，下一个请求又签一个新身份并重新采纳，
+于是"还原本机历史归属"这个动作会反复被打断。收口方向要动的是分配策略本身（例如只在
+`conversations` 里存在占位行时采纳一次、或给空侧栏一个显式的"这是新身份"提示），
+牵扯 UX，需要单独讨论 —— 不要和 P2 混在一个提交里。
 

@@ -22,7 +22,7 @@ npm run dev          # 起前端，后端需同时运行（uvicorn src.api_view.
 绕开方式：
 
 ```bash
-npx next dev --webpack     # 实测 200，可正常访问
+npx next dev --webpack -H 127.0.0.1     # 实测 200，可正常访问
 ```
 
 `npx tsc --noEmit` 与 `next build` 都能替代 Turbopack 做编译层验证。

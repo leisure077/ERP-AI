@@ -310,7 +310,7 @@ cp .env.example .env
 # 启动顺序：MongoDB → MCP Server → Backend → Frontend
 python -m src.mcp_server.server_main      # 127.0.0.1:9000
 python -m src.api_view.web_main           # 127.0.0.1:8000
-cd frontend && npm run dev                # :3000
+cd frontend && npm run dev                # 127.0.0.1:3000（脚本里已带 -H，见下方说明）
 ```
 
 MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载工具。
@@ -321,10 +321,16 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 而不是 `localhost`，否则可能被解析成 `::1` 而连不上。绑回环只是收窄攻击面、不等于鉴权，
 跨机访问前需要先补鉴权，别直接把 `MCP_HOST` 设成 `0.0.0.0`。
 
+前端同理：`next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，而 `/api/*` 会被 rewrite 到后端的
+`127.0.0.1:8000`，等于替后端开了一张可达的网卡 —— 零登录的那一步会自动给来客签一个身份。
+`npm run dev` / `dev:webpack` / `start` 三个脚本都写死了 `-H 127.0.0.1`，并有测试同时检查脚本
+与文档里的命令。
+
 默认 `ERP_ADAPTER=mock`，需要 MongoDB 与 DeepSeek Key；Docker 沙箱在只有对话/查询的场景下可以不起。
 
 `npm run dev` 若报 `Failed to write app endpoint /page`（Turbopack 的 PostCSS 子进程
-在部分 Windows 环境退出码 `0xc0000142`），改用 `npx next dev --webpack`。
+在部分 Windows 环境退出码 `0xc0000142`），改用 `npm run dev:webpack`（等价于
+`npx next dev --webpack -H 127.0.0.1`）。
 完整环境说明、测试命令与已知坑见 [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md)。
 
 ## 评测现状
@@ -373,7 +379,7 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **309 项**（2026-10-24 实测，`python -m unittest discover -s src/test -t .`），
+全量发现式运行 **311 项**（2026-10-24 实测，`python -m unittest discover -s src/test -t .`），
 另有记忆层 34 项需按模块运行、前端两条纯 TS 检查（`npm run check:citations` 17 项 /
 `npm run check:stream-error` 21 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
@@ -389,7 +395,7 @@ python -m unittest src.test.test_citation_render       # 17  引用编号与持�
 python -m unittest src.test.test_citation_resolver     # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
-python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 15 监听地址 + 下载路径穿越/CORS
+python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 17 监听地址（含前端 dev server）+ 下载穿越/CORS
 python -m unittest src.test.test_thread_ownership src.test.test_identity_http    # 38 身份签发 + 归属认领 + 删除级联
 python -m unittest src.test.test_stream_error_contract  # 5   SSE 带内 error 事件契约（前端靠它显式报错）
 python -m src.test.test_memory_layer                   # 34  三层记忆
