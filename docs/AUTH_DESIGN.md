@@ -333,7 +333,7 @@ P2 之后 336 项，P2.5 之后 **365 项**）
 | P1 session + 归属收口（及格线版） | **已完成**（新增 38 项测试：数据层 18 + HTTP 层 20；全量 304 项 + 记忆层 34 项通过） | 本次提交，与 P0 分开 |
 | P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | **已完成**（新增 25 项测试；全量 336 项 + 记忆层 34 项通过；另在真容器上做过 before/after 对照，见 6.1） | 本次提交，与 P0/P1 分开 |
 | P2.5 身份分配收口（废自动抢占 + 本机归档显式认领 + 签发前回收过期行 + 前端轮询收口） | **已完成**（新增 29 项：`test_identity_allocation` 28 + `test_thread_ownership` 1；全量 365 项 + 记忆层 34 项 + 前端 `check:history` 45 项通过；真浏览器与 curl 双路复验，见 6.2） | `6f55883`（后端）+ `be79425`（前端），与 P0/P1/P2 分开 |
-| P3 SSRF（`safe_get` 逐跳校验 + GitHub 主机白名单 + 三层体积预算 + 类型白名单 + zip slip + `shlex.quote`） | **已完成**（新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22；全量 **464** 项 + 记忆层 34 项通过；33 次反向对照（7.5 回填表 32 行，其中 B8 一行是两条）全数有归属，见 7.5 回填表；六处由测试与真机冒烟暴露的补防线/补功能见 7.8） | 本次提交；分支 bug 单列在 `c0ebe01` |
+| P3 SSRF（`safe_get` 逐跳校验 + GitHub 主机白名单 + 三层体积预算 + 类型白名单 + zip slip + `shlex.quote`） | **已完成**（新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22；全量 **464** 项 + 记忆层 34 项通过；33 次反向对照（7.5 回填表 32 行，其中 B8 一行是两条）全数有归属，见 7.5 回填表；六处由测试与真机冒烟暴露的补防线/补功能见 7.8） | `2821d54`；分支 bug 单列在 `c0ebe01` |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
 | 部署边界：前端 dev server 监听地址 | **已改**：`npm run dev` 现在是 `next dev -H 127.0.0.1`。此前 `next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，同网段设备可经同源 rewrite 打到 `127.0.0.1:8000` 的 `/api/*` 并**领到一个身份**（第 5 节第 1 条的前提被架空）。改完 `netstat` 只剩 `127.0.0.1:3000`，localhost 与 127.0.0.1 两条访问均 200 | `npm run dev` 脚本 |
