@@ -386,7 +386,8 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **365 项**（2026-10-24 实测，`python -m unittest discover -s src/test -t .`），
+全量发现式运行 **464 项**（2026-10-25 实测，`python -m unittest discover -s src/test -t .`；
+其中 P3 出站守卫新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22），
 另有记忆层 34 项需按模块运行、前端三条纯 TS 检查（`npm run check:citations` 17 项 /
 `npm run check:stream-error` 21 项 / `npm run check:history` 45 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
@@ -407,6 +408,9 @@ python -m unittest src.test.test_thread_ownership src.test.test_identity_http   
 python -m unittest src.test.test_identity_allocation   # 28  身份分配收口：无自动抢占 + 本机归档认领 + 过期会话清理
 python -m unittest src.test.test_stream_error_contract  # 5   SSE 带内 error 事件契约（前端靠它显式报错）
 python -m unittest src.test.test_sandbox_ownership      # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
+python -m unittest src.test.test_ssrf_net_guard         # 38  出站唯一出口：逐跳校验 + 预算 + 类型白名单
+python -m unittest src.test.test_archive_defense        # 28  zip-slip + 三层归档预算 + 字节签名 + 回拷落点
+python -m unittest src.test.test_skill_command_quoting  # 22  execute 插值守卫（AST/语义/真 shell 副作用/真容器）
 python -m src.test.test_memory_layer                   # 34  三层记忆
 cd frontend && npm run check:citations                 # 17  引用归一化与告警（纯 TS 模块编译后跑）
 cd frontend && npm run check:stream-error              # 21  SSE 解析 + useChat 的 error 分支接线

@@ -64,6 +64,56 @@ def is_safe_download_name(filename: str) -> bool:
     return safe_child(filename) is not None
 
 
+# 归档成员名允许的形态：POSIX 风格的相对路径，逐段非空、无 `..`、无盘符、无反斜杠。
+# 为什么要单独一个多段变体：`safe_child` 的第 1 条规则是"只能是一个纯文件名"
+# （`Path(x).name == x`），归档成员天然带目录（`repo-main/SKILL.md`），
+# 用它判会全部拒掉；而"那就放松成不做形态检查"又会把 P0 实测到的反斜杠绕过放回来。
+# 所以这里保留两条规则的精神，只是把第 1 条从"单段"改成"逐段检查"。
+def is_safe_relative_path(name: str) -> bool:
+    """判断一个（归档成员名之类的）相对路径是否可以接受。
+
+    只看形态，不碰文件系统 —— 用于解压器里"键是否干净"的判定。
+    """
+    if not name or "\x00" in name:
+        return False
+    # 反斜杠在 Windows 上是分隔符：P0 已实测"只按 / 想当然"的净化在 Windows 上是漏的。
+    # 归档成员名按规范本就该用 `/`，出现 `\` 一律当恶意形态处理。
+    if "\\" in name:
+        return False
+    # 绝对路径与盘符形态（`/etc/passwd`、`C:/...`、`C:\...` 已被上一条挡掉）
+    if name.startswith("/"):
+        return False
+    if len(name) > 1 and name[1] == ":" and name[0].isalpha():
+        return False
+    segments = name.split("/")
+    for seg in segments:
+        # 空段（`a//b`、`a/`）、`.`、`..` 全部拒绝：`.` 虽无害但会让"剥掉顶层目录"的
+        # 下标算错，`..` 是 zip-slip 的正题。
+        if seg in ("", ".", ".."):
+            return False
+        # Windows 会静默去掉路径段结尾的空格和点，导致"校验的路径"与"落盘的路径"不是
+        # 同一个东西 —— 直接拒这种形态，比归一化更安全。
+        if seg != seg.strip() or seg != seg.rstrip("."):
+            return False
+    return True
+
+
+def safe_nested_child(name: str, root: Path) -> Path | None:
+    """把多段相对路径映射到 root 内的一个路径；返回 None 表示**整条拒绝**。
+
+    与 `safe_child` 同样是双保险：形态检查 + `resolve()` 后归属检查。
+    归属检查不能省，因为它顺带挡掉"根内某段是指向根外的符号链接/junction"。
+    """
+    if not is_safe_relative_path(name):
+        return None
+
+    root_resolved = root.resolve()
+    target = root_resolved.joinpath(*name.split("/")).resolve()
+    if not target.is_relative_to(root_resolved):
+        return None
+    return target
+
+
 def safe_local_source(raw_path: str, root: Path | None = None) -> Path | None:
     """把模型给的宿主机路径映射到回退根内的一个**已存在文件**。
 

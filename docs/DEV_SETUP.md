@@ -114,12 +114,16 @@ python -m unittest src.test.test_identity_http          # 20  cookie 身份 + �
 python -m unittest src.test.test_identity_allocation    # 28  身份分配收口：无自动抢占 + 本机归档认领 + 过期会话清理
 python -m unittest src.test.test_stream_error_contract   # 5   SSE 带内 error 事件 + done 的顺序
 python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
+python -m unittest src.test.test_ssrf_net_guard          # 38  出站唯一出口：逐跳校验/预算/类型白名单
+python -m unittest src.test.test_archive_defense         # 28  zip-slip、三层归档预算、字节签名、回拷落点
+python -m unittest src.test.test_skill_command_quoting   # 22  sandbox.execute 插值守卫（AST+语义+真 shell+真容器）
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **365 项**（2026-10-24 实测），另有记忆层 34 项：
+发现式全量运行是 **464 项**（2026-10-25 实测，含 P3 新增 88 项；唯一 skip 是本机无建符号链接权限那条），
+另有记忆层 34 项：
 
 ```bash
 python -m unittest discover -s src/test -t .

@@ -112,7 +112,8 @@ GET /health  Origin: http://evil.example.com
 
 ### 1.6 `web_fetch` / `install_skill` SSRF
 
-→ **设计稿已出（第 7 节，2026-10-24，未实施）**。本节保留原始取证结论，实测数字与方案以第 7 节为准。
+→ **已修（本次 P3 提交）**。设计稿见第 7 节（2026-10-24 定稿并于同日实施，实施记录 7.8）。
+本节保留原始取证结论，实测数字与方案以第 7 节为准；`grep ipaddress` 从 0 命中变成 `net_guard.py` 一处收口。
 
 `web_fetch.py:395` 只校验协议；无任何私网/回环/元数据地址拦截（全文 `grep` 无 `ipaddress`、
 无私网判定）；`:414` 是 `follow_redirects=True`，即使加了前置检查也会被跳转绕过。
@@ -296,7 +297,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P1** | ✅ 已完成：session 签发与校验（`src/api_view/auth.py` + Mongo `auth_sessions`，只存 token 摘要）；`require_thread_member` 挂到 4 条按 thread_id 取数的路由（history 的 messages/delete + chat 的 state/history），另外 2 条 SSE 路由（stream / resume）在路由体内手动认领；`conversations.thread_id` 唯一索引 + `$setOnInsert` 认领；无主旧数据原子认领；删除级联 + 墓碑。**与设计稿的偏差**：没有删 `ChatRequest.user_id/username`，也没有改前端 —— 这两个字段现在不被信任、不参与判定，但保留在 schema 里以免旧前端一次升级就 422；真正该删的是"信它"这件事，不是字段本身 | 认证先于授权（第 0 节），且 CORS 已在 P0 修好，cookie 才安全 | 后端 6 文件 + 测试 38 项 |
 | **P2** | `download_sandbox_file` / `list_sandbox_files` 改用 `get_sandbox()`；本地回退限定根；`shlex.quote` | 跨用户容器读，依赖 P1 的可信 `user_id` 才有意义 | 1 文件 + 测试 |
 | **P2.5** | ✅ 已完成：身份分配策略收口 —— 废除"首访自动采纳无主会话"、旧数据一次性迁进 `local_archive` 归档桶 + 空侧栏显式认领按钮、`auth_sessions` 签发前回收过期行、前端 `page.tsx` 轮询改成"只在流结束时刷新 + 失败退避"。细节见 6.2 | 它改的是 P1 留下的**分配策略**，不是新的授权面；和 P2 混在一个提交里会让"沙箱归属"与"身份归属"两件事在回滚时拆不开 | 后端 3 源文件 + 3 测试文件；前端 8 文件（含新脚本 `check-history.mjs`） |
-| **P3** | 设计稿已出（**第 7 节**，未实施）：`_safe_get` 逐跳校验 + `install_skill` GitHub 主机白名单 + 三层体积预算 + 类型白名单 + zip-slip + `shlex.quote` | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 加一个多段变体 + 测试（规模在 7.5 第 4 条实施时实测） |
+| **P3** | ✅ 已完成：`net_guard.safe_get` 逐跳校验 + `install_skill` GitHub 四主机白名单 + 三层体积预算 + 类型白名单 + zip-slip（签名优先、整包拒绝、回拷再判）+ 15 个插值全部 `shlex.quote`。细节、六处由测试与真机冒烟暴露的补防线/补功能与全部红绿数字见 7.5 回填表与 **7.8** | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 的多段变体 + 测试 **88 项**（38/28/22），全量 376 → **464** |
 | **P4** | OpenAPI 契约守卫（私有路由必须声明 401/403 且存在 securityScheme）；可选 `X-Service-Key`；MCP token 决策记录 | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 测试 1 文件 |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
@@ -332,7 +333,7 @@ P2 之后 336 项，P2.5 之后 **365 项**）
 | P1 session + 归属收口（及格线版） | **已完成**（新增 38 项测试：数据层 18 + HTTP 层 20；全量 304 项 + 记忆层 34 项通过） | 本次提交，与 P0 分开 |
 | P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | **已完成**（新增 25 项测试；全量 336 项 + 记忆层 34 项通过；另在真容器上做过 before/after 对照，见 6.1） | 本次提交，与 P0/P1 分开 |
 | P2.5 身份分配收口（废自动抢占 + 本机归档显式认领 + 签发前回收过期行 + 前端轮询收口） | **已完成**（新增 29 项：`test_identity_allocation` 28 + `test_thread_ownership` 1；全量 365 项 + 记忆层 34 项 + 前端 `check:history` 45 项通过；真浏览器与 curl 双路复验，见 6.2） | `6f55883`（后端）+ `be79425`（前端），与 P0/P1/P2 分开 |
-| P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip + `shlex.quote`） | **设计稿已出（第 7 节，含全部实测数字与测试方案）；代码待做**，等 7.7 的 8 项决策 | — |
+| P3 SSRF（`safe_get` 逐跳校验 + GitHub 主机白名单 + 三层体积预算 + 类型白名单 + zip slip + `shlex.quote`） | **已完成**（新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22；全量 **464** 项 + 记忆层 34 项通过；33 次反向对照（7.5 回填表 32 行，其中 B8 一行是两条）全数有归属，见 7.5 回填表；六处由测试与真机冒烟暴露的补防线/补功能见 7.8） | 本次提交；分支 bug 单列在 `c0ebe01` |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
 | 部署边界：前端 dev server 监听地址 | **已改**：`npm run dev` 现在是 `next dev -H 127.0.0.1`。此前 `next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，同网段设备可经同源 rewrite 打到 `127.0.0.1:8000` 的 `/api/*` 并**领到一个身份**（第 5 节第 1 条的前提被架空）。改完 `netstat` 只剩 `127.0.0.1:3000`，localhost 与 127.0.0.1 两条访问均 200 | `npm run dev` 脚本 |
@@ -542,12 +543,13 @@ docker exec erp-mongodb mongosh --quiet --eval '
 
 ---
 
-## 7. P3 SSRF 设计稿（2026-10-24，**未实施**）
+## 7. P3 SSRF 设计稿（2026-10-24 定稿，**同日已实施**，实施记录见 7.8）
 
 范围就是用户指定的四点：`_safe_get` 的逐跳重定向校验、响应体积上限与类型白名单、解压时的 zip-slip 防护、
 以及 `web_fetch.py` 那批 f-string 直接插值改 `shlex.quote` 及其测法。
-**本节只做取证与方案选择，没有改动任何 `src/` 文件**；全部数字来自本轮实测，探针脚本在 `.tmp/`（gitignored）。
+**7.0–7.7 是取证与方案阶段写的，当时没有改动任何 `src/` 文件**；全部数字来自本轮实测，探针脚本在 `.tmp/`（gitignored）。
 与前面各节同一规矩：不保留可直接复制的攻击请求串，具体形态在实施时以仓库内 canary 固化进测试文件。
+实施之后 7.5 第 4 条的"反向对照应红几条"已按实测回填（那一小节是本轮唯一被改动原文的地方）。
 
 ### 7.0 威胁模型：这一条跨过了前三轮建立的边界
 
@@ -752,7 +754,54 @@ P3 能收紧的是**谁能把包装进来**（主机白名单 + 逐跳校验）�
    把 `:257` 与 `:279` 退回旧写法 → 第 1、2 层应红；去掉 `shlex.quote` 之外的其它项不动 → 只有第 1 层红
    （证明覆盖面）；去掉 zip-slip 过滤 → 第 3 层转义/落盘测试红；
    `_safe_get` 改成只校验首个 URL → 302 回环测试红；把体积上限调到无穷 → 流式中断测试红。
-   各层红/绿的具体条数在实施时实测并回填本表，**现在不预先填数**。
+   下表是**实施时实测回填**的红/绿条数（每组只改一处防线，跑对应测试文件；"红"按**用例数**计，
+   subTest 内的断言数在括号里）：
+
+   | 对照 | 拆掉的防线 | 红了几个用例 |
+   |---|---|---|
+   | A1 | `MAX_REDIRECTS` 从 3 调回 httpx 默认 20 | 1（常量钉子那条） |
+   | A2 | 只校验第一个 URL，后续跳转不再校验 | 4（逐跳/相对 Location/跳数环/rebinding 形态） |
+   | A3 | `is_global` 换成手写"private+loopback+link-local"清单 | 2（非公网形态、字面量不过 DNS） |
+   | A4 | 解析失败不再 fail closed，改成放行 | 1 |
+   | A5 | 去掉 IP 缩写/变形形态的 DNS 前拦截 | 2（6 处子断言） |
+   | A6 | 去掉端口白名单 | 1（3 处子断言） |
+   | A7 | 去掉 scheme 白名单 | 1（4 处子断言） |
+   | A8 | 去掉 GitHub 主机白名单判定 | 2 |
+   | A9 | 只看第一条解析记录 | 1 |
+   | A10 | 不再按 `Content-Length` 提前拒绝 | 1 |
+   | A11 | 去掉流式累计上限（只信头部） | 1 |
+   | A12 | 3xx 也进读体流程 | 1 |
+   | A13 | 类型白名单形同虚设 | 1 |
+   | A14 | 解码后仍照搬 `content-encoding` 等线上字节头部（本轮实测缺陷） | 1 |
+   | A15 | 体积上限改成按线上字节记账（`iter_bytes(decode_content=False)`） | 11（连功能面一起红） |
+   | B1 | 拆掉 `_member_rel_path` 的第一道（整名形态） | 1（藏在被剥掉的顶层目录里的 `..`） |
+   | B2 | 拆掉压缩比检查 | 1 |
+   | B3 | 拆掉"声明的解压总量"检查 | 1 |
+   | B4 | 拆掉成员数检查 | 1 |
+   | B5 | 拆掉 `_read_capped` 的边读边卡 | 1 |
+   | B6 | 把 `application/octet-stream` 放回归档类型表 | 1 |
+   | B7 | 拆掉 `BadZipFile` → `UnsafeArchive` 包装层 | 1 |
+   | B8a / B8b | 分别拆掉 tar / zip 两份流式累计上限 | 各 1（**两份各有归属，不是同一份**） |
+   | B9 | 拆掉 tar 非普通文件成员拒绝 | 2（5 处子断言） |
+   | B10 | 回拷落点改回裸拼接 | 1 |
+   | B11 | 只拆剥完之后的第二道检查 | 1（`repo-main/C:/…` 这种"驱动器号藏在第二段"） |
+   | B12 | 同时拆掉两道 | 1（同上，说明 B11 不是重复计数） |
+   | B13 | tar 的目录成员不再放行（本轮真机冒烟发现的缺陷） | 1 |
+   | C1 | 攻击者可达点 `cat` 退回旧写法（手工包引号） | 3（AST + 语义 + 真 shell 副作用） |
+   | C2 | 攻击者可达点 `stat` 退回旧写法 | 3（同上） |
+   | C3 | 不可达点（`find` 的目录名）去掉引号 | 2（AST + 那条"纯字面量"语义钉子） |
+   | C4 | 新增一处完全裸插值（模拟以后的改动） | 1（只有 AST 层） |
+
+   **回填过程中真实改掉的三条**（这轮反向对照的价值正在这里，不是走过场）：
+   ① 最初 B1/B2/B3/B4 拆掉防线后**一条都不红** —— 不是防线没用，是测试只断言"抛 `UnsafeArchive`"，
+   而相邻分支会用同一个异常顶掉它。改成 `assertRaisesRegex` 钉住各自的文案（压缩比 / 声明的解压总量 /
+   归档成员名越界…）之后才各归其位。② C2 最初只红 1 条：`NASTY_STAT` 里只有 `$()` 与反引号，
+   而**手工包一层单引号恰好也能挡住它们**，所以语义层测不到"半成品修复"；补了一条含裸单引号的名字
+   （`NASTY_QUOTE`），并把 stat 也接进真 shell 副作用层 —— 这里顺带证实了本节上面那条坑：
+   Git 的 `sh` 里根本没有 `stat`，前半段 127，但尾巴照样执行，所以判据必须是标记文件而不是返回码。
+   ③ 第 4 层真容器用例在全量发现式跑里**一直是静默跳过**的：先跑的 `test_sandbox_ownership` 会在进程内
+   替换 Docker 客户端并泄漏到后面的模块，SDK 路线拿到的永远是"连不上"。改成 `docker exec` 子进程替身
+   （`CliSandbox`）之后，4 条容器用例在产线上真的跑了 —— 全量数字也因此从"收集 452 / 跑 448"变成下表对齐的 464。
 
 ### 7.6 本轮明确不做
 
@@ -763,7 +812,7 @@ P3 能收紧的是**谁能把包装进来**（主机白名单 + 逐跳校验）�
 - 不改 `web_fetch` 的功能面（仍为通用抓取工具），因此与 `install_skill` 分档；
 - 不动 `python_exec` / `go_exec` / `node_exec`（理由同 6.1 末条：入参本身就是待执行代码）。
 
-### 7.7 需要用户确认的决策（每项都配了实测数字）
+### 7.7 需要用户确认的决策（每项都配了实测数字）—— **已于 2026-10-24 逐条确认，结论见 7.8**
 
 1. **白名单分档**：`web_fetch` 通用拒内网 + `install_skill` GitHub 四主机？
    影响：本机 `github.com` 实测 ConnectTimeout **12.7s**、`raw.githubusercontent.com` **WinError 10054**、
@@ -778,6 +827,96 @@ P3 能收紧的是**谁能把包装进来**（主机白名单 + 逐跳校验）�
 7. **`_normalize_github_url` 的分支丢弃 bug**（`/tree/dev` → `main`，实测）：
    是顺手在同一 commit 修（属功能修复，会混淆改动边界），还是单列一次小提交？
 8. **AST 结构守卫要不要豁免机制**（如 `# noqa: quoting`）：不留豁免则未来任何合法特例都得改测试。
+
+### 7.8 P3 实施记录（2026-10-24 确认口径，同日实施）
+
+用户逐条确认了 7.7 的 8 项（原话："你的 8 点建议组合，我全部确认同意"），并补了两次口径澄清：
+
+| 项 | 确认结果 |
+|---|---|
+| 1 白名单分档 | `web_fetch` 通用拒内网（`is_public_ip`），`install_skill` 另加 GitHub 四主机白名单（含 `codeload`） |
+| 2 预算取值 | **传输 20MB / 解压总量 50MB**（用户在同义词里选定），`MAX_WEB_FETCH_BYTES = 4MB` 明确为 **web_fetch 单次响应上限**（不是下载上限），单文件 5MB、成员 200、压缩比 > 100 拒 |
+| 3 octet-stream | 不再自动算压缩包 |
+| 4 DNS rebinding | 本轮不做 resolve-then-connect，只拒字面回环 host |
+| 5 跳数 | 最多 3 跳 |
+| 6 容器内装依赖 | 不加额外确认（保持现有 UX） |
+| 7 分支 bug | **单独一次小提交** → `c0ebe01`（先于本轮 P3 提交） |
+| 8 AST 守卫 | 不留豁免标记；`shlex.quote` 的测法按"真实副作用断言" |
+
+改动面（一次提交）：新增 `src/agent/net_guard.py`（唯一的对外出口 + 全部预算常量与四个异常）；
+`src/agent/download_paths.py` 加多段变体 `is_safe_relative_path` / `safe_nested_child`；
+`src/agent/tools/web_fetch.py` 两个出口改走 `safe_get`、解压器改成"签名优先 + 三层预算 + 边读边卡 + 整包拒绝"、
+15 个插值全部 `shlex.quote`、回拷落点改 `safe_nested_child`。测试三个新文件共 **88 项**
+（`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22）。
+
+**实施期间由测试与真机冒烟暴露、进而反过来改代码的六处**（不是补测试，是补防线/补功能）：
+1. **IP 的缩写形态会绕过 DNS 前拦截**：`127.1` / `2130706433` / `0x7f000001` 都不是合法的
+   `ipaddress` 字面量，旧判定会把它们当域名送去解析，而 glibc 认这些缩写 → 实测请求真的发出去了。
+   新增 `_is_numeric_form_host` 在 DNS **之前**拒。判据刻意收窄成"每位都是数字/点"或"0x 全十六进制"，
+   否则 `d3.ir` 这类含数字的域名会被误杀（有专门一条用例钉住这个反向情形）。
+2. **`BadZipFile` / `TarError` 原本会漏出归档 API**：字节签名只保证开头像归档，结构坏了（截断、伪造中央目录）
+   时抛的是 `zipfile` 自己的异常，上层 `except Exception` 会把它吞成含糊的"安装失败"，
+   与显式处理的"归档不合格"变成两条不同路径。新增 `_extract_archive_to_memory` 包装层，对外只有一种决定。
+3. **跳转上限的口径要写死**：`max_redirects=3` 是"最多**跟** 3 跳"，因此最多发 **4** 个请求
+   （第 4 个响应仍是 3xx 就拒，不发第 5 个）—— 与 httpx 自己的 `max_redirects` 语义一致。
+   测试第一次按"3 个请求"写，红在断言上；改的是测试并在代码旁留了注释，避免下一个人再猜。
+4. **真容器那 4 条一直在产线上静默跳过**（见 7.5 回填段第 ③ 条）：改用 `docker exec` 子进程替身后才真正参与全量。
+5. **流式读取会把"已解码的响应体"再解一次**（真机冒烟 `web_fetch('https://example.com')` 实测）：
+   `iter_bytes()` 给的是**解码后**的字节，而我把原样的头部（含 `content-encoding: gzip`）搬进重建的
+   `httpx.Response`，调用方取 `.text` 时 httpx 又解压一遍 → `Error -3 while decompressing data:
+   incorrect header check`。表现是**任何开压缩的站点都抓不了**，而这正是全站都在用的功能面。
+   修法：新增 `_decoded_headers()`，重建响应时剥掉 `content-encoding` / `content-length` / `transfer-encoding`
+   这三个"描述线上字节"的头。离线 MockTransport 那 38 条一条都发现不了它 —— 假靶子的响应从来没有开压缩。
+   补了两条用例：gzip 响应解码恰好一次（并断言头上不再挂着 `content-encoding`）、
+   以及**上限按解码后字节记账**（200KB 文本压成 <20KB 传输，仍要在 64KB 处拒 —— 否则 gzip 就是绕开体积上限的现成办法）。
+   反向对照：把头部照搬回去 → 1 条红；把读取改成 `iter_bytes(decode_content=False)` → 11 条红。
+6. **"非普通文件成员一律拒"把 GitHub 的 tarball 全灭了**（同一次真机冒烟，打 `codeload` 的 `tar.gz`）：
+   GitHub 每个 tarball 的**第一个成员就是顶层目录本身**（`type=b'5'` DIRTYPE），
+   于是任何 `install_skill` 从 GitHub 装 skill 都会被判"归档不合格"。
+   修法：目录成员按"没有内容要落盘"放行（`member.isdir()` → continue），符号链接/硬链接/设备/FIFO 仍然整包拒。
+   补一条显式构造目录项的用例 —— 自造测试包只有普通文件成员，这类"真实世界的包长什么样"的形态
+   **只能靠真机冒烟兜住**，这也是本轮把 `https://codeload/.../tar.gz` 与 `.../zip` 各跑一遍的价值。
+
+数字基线（本轮实测，`encoding=utf-8` 离线跑）：
+
+| 口径 | 数值 |
+|---|---|
+| P3 之前的离线全量（31 个测试文件里排除三个新文件） | **376** |
+| 三个新文件单跑 | 38 / 28 / 22 = **88** |
+| 全量发现式（`python -m unittest discover -s src/test -t .`） | **Ran 464，OK (skipped=1)** |
+| 唯一 skip | `TestSafeNestedChild.test_refuses_symlink_pointing_outside_root`（本机无建符号链接权限） |
+| 记忆层（单独入口 `python -m src.test.test_memory_layer`） | 34/34 |
+| 真容器 e2e | **4 项在产线上实跑**（`CliSandbox` 走 `docker exec`，不再被进程内补丁折叠） |
+
+注意一个**已经消失的旧口径**：以前全量发现式跑会出现"收集 452 / 实跑 448"这种差 4 的现象，
+原因是真容器类被 class-level `SkipTest` 折叠成 1 条。现在按文件求和与发现式总数**完全一致（464）**，
+以后文档里再看到两者不等，就说明有新的 class-level skip 混进来了。
+
+真机冒烟（离线套件覆盖不到的那一段，也是上面第 5、6 条的唯一发现途径）：
+
+| 动作 | 结果 |
+|---|---|
+| `web_fetch('https://example.com')` | 修复第 5 条前 `Error -3 while decompressing data`；修复后取回 577 字符并按 `max_chars` 截断 |
+| `web_fetch('https://httpbin.org/json')` | 200 / 429 字符，`application/json` 过文本白名单 |
+| `web_fetch('http://127.0.0.1:8000/openapi.json')` | **拒绝**：`端口 8000 不在允许范围（只允许 80/443）` —— 7.0 那条读通道当场关掉 |
+| `web_fetch('http://example.com:8080/')` | 拒绝（同一端口规则，说明不是"只挡回环"） |
+| `safe_get` + 解压器打 `codeload.github.com/octocat/Hello-World/tar.gz/refs/heads/master` | 修复第 6 条前整包拒；修复后 200 / 258B / `application/x-gzip` → 成员 `README` |
+| 同上 `/zip/refs/heads/master` | 200 / 351B / `application/zip` → 成员 `README` |
+
+`trust_env=False` 的代价（有意的取舍，写在这里免得被当成疏漏）：以后若靠
+`HTTPS_PROXY=127.0.0.1:7897` 这类代理出网，`web_fetch` / `install_skill` **不会走该代理**。
+这是必须的：一旦交给代理，"我们自己解析并校验 IP"就失去意义（真正连出去的是代理，
+它做什么 DNS 我们看不见），逐跳校验会变成摆设。需要代理出网时要么给宿主配透明代理，
+要么显式改这条口径并同步本节。当前实测本机无代理环境变量、`codeload` 直连可达，功能面不受影响。
+
+**本轮没做、仍然挂着的**（与 7.6 一致，另加两条实测发现）：
+
+- DNS rebinding（校验用的解析与实际连接之间仍是两次解析）—— 已确认本轮不做，残余风险如实记录；
+- `src/skills/main/skill-management/download_skill.py` 里仍有 `zf.extractall` 与文档里的 `curl … | bash`。
+  它是**跑在容器内**的 skill 脚本，不在 P3 的宿主出口面上，所以本轮没动它；但它确实是同一形态的洞，
+  归属沙箱侧加固那一轮；
+- P4 OpenAPI 契约守卫未动工（私有路由声明 401/403 + securityScheme 存在性）；
+- 下载根目录仍在源码树内、未做 per-user 子目录；`read_file` 的文本截断仍然是静默的。
 
 
 
