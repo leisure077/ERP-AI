@@ -22,8 +22,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .env_utils import get_env
+
 # 与既有行为保持一致：三个写入点和读取点用的是同一个根。
 DOWNLOAD_DIR = Path(__file__).resolve().parent.parent / "download"
+
+# 本地回退（沙箱不可用时）唯一允许**读取**的根。
+# 为什么要有这个根：`download_sandbox_file` 的入参 remote_path 是模型给的字符串，
+# 旧实现拿到它就 `Path(remote_path).exists()` 然后 copy2 进下载目录 ——
+# 于是一条 "/etc/passwd" 或 "../../.env" 就能把宿主机任意文件变成一个 HTTP 下载链接。
+# 默认只在下载根内活动（覆盖 document_generator 落在宿主机的产物）；确实需要从
+# 别的目录取文件时，由**运维**显式设 ERP_LOCAL_FALLBACK_DIR，而不是由模型挑路径。
+LOCAL_FALLBACK_DIR = Path(get_env("ERP_LOCAL_FALLBACK_DIR", str(DOWNLOAD_DIR))).resolve()
 
 
 def safe_child(filename: str, root: Path = DOWNLOAD_DIR) -> Path | None:
@@ -52,3 +62,37 @@ def safe_child(filename: str, root: Path = DOWNLOAD_DIR) -> Path | None:
 
 def is_safe_download_name(filename: str) -> bool:
     return safe_child(filename) is not None
+
+
+def safe_local_source(raw_path: str, root: Path | None = None) -> Path | None:
+    """把模型给的宿主机路径映射到回退根内的一个**已存在文件**。
+
+    `root` 默认在**调用时**读模块变量 `LOCAL_FALLBACK_DIR`（不是定义时绑死），
+    这样测试与运维可以在运行时换根，不必重新 import。
+
+    与 `safe_child` 的分工不同：那个管的是"能不能落进下载目录"（写入），
+    这个管的是"能不能从宿主机读出来"（读取）。读取的形态空间更大，所以规则更硬：
+
+    1. 相对路径一律按回退根解释，不接受模型用相对形态猜目录结构；
+    2. `resolve()` 之后必须仍在根内 —— 这一条同时挡 `..`、绝对路径越界，
+       以及根内某个符号链接指向根外（Windows 上还有 junction，resolve 同样会跟穿）；
+    3. 必须存在且是普通文件。
+
+    返回 None 表示"不许读"。调用方要把它当**拒绝**处理，不要退回去读原路径。
+    """
+    if not raw_path:
+        return None
+
+    root_resolved = (root if root is not None else LOCAL_FALLBACK_DIR).resolve()
+    candidate = Path(raw_path)
+    resolved = (
+        candidate.resolve()
+        if candidate.is_absolute()
+        else (root_resolved / candidate).resolve()
+    )
+
+    if not resolved.is_relative_to(root_resolved):
+        return None
+    if not resolved.is_file():
+        return None
+    return resolved

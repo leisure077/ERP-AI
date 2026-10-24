@@ -3,59 +3,51 @@
 从沙箱容器中下载文件到宿主机 src/download/ 目录，供用户通过 HTTP 访问。
 
 工作原理：
-1. 通过 Docker SDK 连接到 erp-sandbox 容器
-2. 使用 base64 编码读取容器内文件（避免二进制传输问题）
-3. 解码并写入宿主机 download 目录
+1. 从**当前请求绑定的沙箱**取文件（`sandbox_holder.get_sandbox(user_id)`）
+2. 经 tar 流读字节（`CustomOpenSandbox.read_file_bytes`，不走 shell）
+3. 解码写入宿主机 download 目录
 4. 返回 HTTP 下载链接
 
-支持的文件类型：
-- 图表 PNG/JPG（generate_chart 生成）
-- 分析报告 MD/HTML
-- 数据文件 CSV/JSON
-- 任意沙箱内生成的文件
+归属为什么是这里的第一约束：旧实现在拿不到默认容器时 `client.containers.list()`
+遍历**任意** `erp-sandbox-*` 容器并从中取文件 —— 那是跨租户读取，A 用户的对话
+可以把 B 用户沙箱里的报表拉进自己的下载链接。现在只认自己那一个，取不到就失败。
 """
-import os
-import base64
+import shlex
 from pathlib import Path
 from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
-# 下载根与文件名净化规则和 /api/download 的读取点共用一份定义。
-from ..download_paths import DOWNLOAD_DIR, safe_child
+# 下载根、文件名净化规则、本地回退根都在同一处定义，三个写入点与读取点共用。
+from .. import download_paths
+from ..download_paths import DOWNLOAD_DIR, safe_child, safe_local_source
+from ..backends.sandbox_holder import get_sandbox
+from ..runtime_context import get_current_user_id
 
 
-def _get_docker_container():
-    """获取 Docker 沙箱容器"""
+def _current_sandbox():
+    """取**当前这个请求所属用户**的沙箱 Proxy；没有就返回 None。
+
+    显式传 user_id 而不是 `get_sandbox()`：后者在 ContextVar 为空时会回落到
+    `default_user` 的注册项，那等于让一个没有沙箱的用户读到 default_user 的文件。
+    """
+    user_id = get_current_user_id()
+    sandbox = get_sandbox(user_id)
+    if sandbox is None:
+        return None
     try:
-        import docker
-        client = docker.from_env()
-        # 尝试连接默认沙箱容器
-        for name in ["erp-sandbox", "erp-sandbox-default_user"]:
-            try:
-                container = client.containers.get(name)
-                if container.status == "running":
-                    return container, client
-            except Exception:
-                continue
-        # 尝试查找任何 erp-sandbox- 开头的容器
-        for container in client.containers.list():
-            if container.name.startswith("erp-sandbox-") and container.status == "running":
-                return container, client
-        return None, None
-    except Exception as e:
-        agent_logger.warning(f"Cannot connect to Docker: {e}")
-        return None, None
+        if not sandbox.ping():
+            return None
+    except Exception:
+        return None
+    return sandbox
 
 
 @tool
 def download_sandbox_file(remote_path: str, filename: str = "") -> str:
     """从沙箱容器中下载文件到宿主机，生成 HTTP 下载链接。
 
-    工作原理：
-    - 通过 Docker SDK 连接到沙箱容器
-    - 读取容器内文件（支持文本和二进制）
-    - 保存到宿主机 download 目录
-    - 返回 HTTP 下载链接
+    只能取**当前用户自己沙箱**里的文件；沙箱不可用时才会考虑本地回退，
+    且本地回退只允许读取回退根目录内的文件。
 
     Args:
         remote_path: 沙箱内的文件路径（如 /workspace/report.md, /tmp/chart.png）
@@ -69,46 +61,19 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
     if not filename:
         filename = Path(remote_path).name
 
-    # === 方式1：从 Docker 沙箱下载 ===
-    container, docker_client = _get_docker_container()
-    if container is not None:
+    # === 方式1：从当前用户的 Docker 沙箱下载 ===
+    sandbox = _current_sandbox()
+    if sandbox is not None:
         try:
-            # 检查文件是否存在
-            check = container.exec_run(f"test -f '{remote_path}' && echo EXISTS || echo NOT_FOUND")
-            if check.exit_code != 0 or b"NOT_FOUND" in (check.output or b""):
-                docker_client.close()
+            if not sandbox.file_exists(remote_path):
                 return f"文件不存在于沙箱中: {remote_path}"
 
-            # 获取文件大小
-            size_check = container.exec_run(f"stat -c %s '{remote_path}'")
-            file_size = int(size_check.output.decode().strip()) if size_check.exit_code == 0 else 0
+            content = sandbox.read_file_bytes(remote_path)
 
-            # 使用 base64 读取文件（支持二进制）
-            read_result = container.exec_run(
-                f"base64 '{remote_path}'",
-                demux=True,
-            )
-
-            if read_result.exit_code != 0:
-                docker_client.close()
-                return f"无法读取沙箱文件: {remote_path}"
-
-            stdout = read_result.output[0] if isinstance(read_result.output, tuple) else read_result.output
-            if not stdout:
-                docker_client.close()
-                return f"文件内容为空: {remote_path}"
-
-            # 解码 base64
-            content = base64.b64decode(stdout.strip())
-
-            # 写入下载目录
             target = safe_child(filename)
             if target is None:
-                docker_client.close()
                 return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
             target.write_bytes(content)
-
-            docker_client.close()
 
             download_url = f"http://localhost:8000/api/download/{filename}"
             agent_logger.info(
@@ -117,46 +82,47 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
             return (
                 f"✅ 文件已从沙箱下载!\n"
                 f"沙箱路径: {remote_path}\n"
-                f"文件大小: {file_size / 1024:.1f} KB\n"
+                f"文件大小: {len(content) / 1024:.1f} KB\n"
                 f"下载链接: {download_url}\n"
                 f"本地路径: {target}"
             )
 
         except Exception as e:
-            if docker_client:
-                docker_client.close()
+            # 沙箱读失败**不**降级成"那试试宿主机"：那条降级会把一次容器内的
+            # 读取失败变成一次宿主机路径探测。旧实现正是这样顺着往下走的。
             agent_logger.error(f"Sandbox download error: {e}")
-            # 回退到本地文件检查
+            return f"从沙箱读取失败: {remote_path} — {e}"
 
     # === 方式2：回退到本地文件（开发模式 / 沙箱不可用）===
-    source = Path(remote_path)
-    if source.exists():
-        if source.is_dir():
-            return f"路径是目录而非文件: {remote_path}"
-
-        target = safe_child(filename)
-        if target is None:
-            return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
-        import shutil
-        shutil.copy2(source, target)
-
-        download_url = f"http://localhost:8000/api/download/{filename}"
-        agent_logger.info(f"File downloaded (local fallback): {source} -> {target}")
+    # 这条分支的入参是模型给的任意字符串，所以必须钉死一个根：
+    # 早期版本直接 `Path(remote_path).exists()` 后 shutil.copy2，等于
+    # "/etc/passwd"、"../.env" 这类路径都能被复制进下载目录再经 HTTP 取走。
+    source = safe_local_source(remote_path)
+    if source is None:
         return (
-            f"✅ 文件已下载!\n"
-            f"路径: {remote_path}\n"
-            f"文件大小: {source.stat().st_size / 1024:.1f} KB\n"
-            f"下载链接: {download_url}\n"
-            f"本地路径: {target}\n"
-            f"(注: 沙箱不可用，使用本地文件)"
+            f"文件下载失败:\n"
+            f"- 沙箱路径: {remote_path}\n"
+            f"- 沙箱状态: 不可用（当前用户没有绑定沙箱，或沙箱已回收）\n"
+            f"- 本地回退: 只允许读取 {download_paths.LOCAL_FALLBACK_DIR} 内的已有文件，"
+            f"不允许 .. 或符号链接越出该目录\n"
+            f"请确认文件已在沙箱中生成。"
         )
 
+    target = safe_child(filename)
+    if target is None:
+        return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
+    import shutil
+    shutil.copy2(source, target)
+
+    download_url = f"http://localhost:8000/api/download/{filename}"
+    agent_logger.info(f"File downloaded (local fallback): {source} -> {target}")
     return (
-        f"文件下载失败:\n"
-        f"- 沙箱路径: {remote_path}\n"
-        f"- 沙箱状态: {'运行中' if container else '不可用'}\n"
-        f"- 本地文件: {'不存在' if not source.exists() else '存在'}\n"
-        f"请确认文件已在沙箱中生成。"
+        f"✅ 文件已下载!\n"
+        f"路径: {remote_path}\n"
+        f"文件大小: {source.stat().st_size / 1024:.1f} KB\n"
+        f"下载链接: {download_url}\n"
+        f"本地路径: {target}\n"
+        f"(注: 沙箱不可用，使用本地文件)"
     )
 
 
@@ -164,23 +130,23 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
 def list_sandbox_files(path: str = "/workspace") -> str:
     """列出沙箱内指定目录的文件。
 
+    只列当前用户自己绑定的沙箱；不再扫描容器列表，因此也不会看到别人的目录。
+
     Args:
         path: 沙箱内的目录路径（默认 /workspace）
 
     Returns:
         文件列表
     """
-    container, docker_client = _get_docker_container()
-    if container is None:
+    sandbox = _current_sandbox()
+    if sandbox is None:
         return "沙箱不可用"
 
     try:
-        result = container.exec_run(f"ls -lah '{path}'")
-        output = result.output.decode("utf-8", errors="replace") if result.output else ""
-        if docker_client:
-            docker_client.close()
-        return f"沙箱目录 {path}:\n{output}" if output else f"目录为空: {path}"
+        # execute 走 bash -c，路径必须引起来：模型给出的 path 里一个单引号
+        # 就能把后面的内容变成命令。
+        result = sandbox.execute(f"ls -lah {shlex.quote(path)}")
+        output = result.output or ""
+        return f"沙箱目录 {path}:\n{output}" if output.strip() else f"目录为空: {path}"
     except Exception as e:
-        if docker_client:
-            docker_client.close()
         return f"列出目录失败: {e}"

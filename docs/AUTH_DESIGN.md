@@ -320,7 +320,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 |---|---|---|
 | P0 路径穿越双保险 + CORS 精确化 | **已完成**（含 9 项 HTTP 级测试，全量 266 项 + 记忆层 34 项通过） | `1a449a9` |
 | P1 session + 归属收口（及格线版） | **已完成**（新增 38 项测试：数据层 18 + HTTP 层 20；全量 304 项 + 记忆层 34 项通过） | 本次提交，与 P0 分开 |
-| P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | 待做 | — |
+| P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | **已完成**（新增 25 项测试；全量 336 项 + 记忆层 34 项通过；另在真容器上做过 before/after 对照，见 6.1） | 本次提交，与 P0/P1 分开 |
 | P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
@@ -354,4 +354,77 @@ P1 的关键语义不只是在假集合上过测试：本轮另起了 `erp-mongo
 于是"还原本机历史归属"这个动作会反复被打断。收口方向要动的是分配策略本身（例如只在
 `conversations` 里存在占位行时采纳一次、或给空侧栏一个显式的"这是新身份"提示），
 牵扯 UX，需要单独讨论 —— 不要和 P2 混在一个提交里。
+
+### 6.1 P2 实施记录（2026-10-24）
+
+改了四个点，测试 25 项（`src/test/test_sandbox_ownership.py`），全量 336 项 + 记忆层 34 项绿。
+
+**1. 归属：`_get_docker_container()` 整体删除**。旧写法在默认容器取不到时
+`client.containers.list()` 遍历**任意**运行中的 `erp-sandbox-*` 并从中取文件 ——
+A 用户的一次 `download_sandbox_file` 能把 B 用户容器里的报表做成 A 的下载链接。
+现在只有 `_current_sandbox()`：取不到就失败。测试把 `docker.from_env` 换成会抛
+`AssertionError` 的 Mock，并用 AST 断言模块里不再出现 `containers` / `docker` import
+（按文本 grep 会被成因说明里的引文误判，注释不该让测试变红）。
+
+**2. 与设计第 5 条的一处偏离**：设计写的是"改用 `sandbox_holder.get_sandbox()`"，
+实现是 `get_sandbox(get_current_user_id())` —— **显式传 user_id**。因为
+`get_sandbox()` 的默认参数在 ContextVar 为空时回落到 `default_user` 的注册项，
+那只是把跨租户读的方向换了个入口：没有沙箱的用户会读到平台默认沙箱的文件。
+另有专门一项测这个回落不成立。
+
+**3. 本地回退钉根**：`safe_local_source()` 与 `safe_child()` 并列，管"从宿主机读"这一侧
+（`safe_child` 管"往下载目录写"）。相对路径按回退根解释、`resolve()` 后必须仍在根内、
+必须是普通文件，三条缺一不可。默认根就是 `DOWNLOAD_DIR`，运维可用 `ERP_LOCAL_FALLBACK_DIR` 覆盖。
+
+这里与设计第 4 条有一处**偏离并已核对**：设计建议回退根取"该用户本次会话的工作区根"，
+实现取的是下载根。理由是 LocalShell 回退那条路（`main_agent.py:273-275`）在
+`set_sandbox(None, user_id)` 时已经把注册项清掉，工具拿不到 LocalShell 对象；
+而宿主机上唯一合法的产物来源是 `document_generator` 写进 `LOCAL_DOWNLOAD_DIR` 的文件
+（`chart_generator` 无沙箱直接报错，见其第 8 行与 `:253`）。所以钉在下载根
+覆盖全部合法来源、且不含任何其他目录。设计第 4 条的 **per-user 子目录**
+（`DOWNLOAD_DIR / user_id / filename`）本轮**没做**：它要同时改 `/api/download` 路由与
+三个写入点，属独立一刀，留在待办。
+
+**4. 沙箱读失败不再降级成宿主机读**（旧实现是同一条 `except` 顺着往下走，
+等于把一次容器内失败变成一次宿主机路径探测）。这条有单独测试：回退根里真放一个
+同名文件，沙箱 `read_file_bytes` 抛错后断言下载目录里没出现它。
+
+**5. `read_file_bytes` 从 base64-over-shell 换成 `get_archive` tar 流**（与写侧
+`put_archive` 对称）。这超出设计第 4 条"命令注入顺带修"的范围，因为实测发现截断
+和注入是**两个不同的问题**：`execute()` 把输出截在 100_000 字符，base64 体积是原文 4/3。
+真实容器上的 before/after 对照（同一个 `erp-sandbox-warm-*`、同一个 230400B 靶子）：
+
+| 写法 | 结果 |
+|---|---|
+| 旧 `execute("base64 '<path>'")` | `exit=0`、`truncated=True`、输出 100023 字符 → `b64decode` 抛 `Invalid base64-encoded string: number of data characters (98717) cannot be 1 more than a multiple of 4` |
+| 新 `get_archive` | 230400B 取回，字节一致 |
+
+一个需要更正的说法：截断点是**响亮失败**而不是"静默给出坏文件"—— 100000 字符处切下去，
+去掉换行固定剩 98717 个数据字符（≡1 mod 4），`b64decode` 稳定抛错。旧结论"约 73KB 以上的
+图表 PNG 下载不了"成立，"静默坏文件"不成立，注释与测试说明都按实测改过。
+
+**反向对照**（否则测试只是给现状拍照）：运行时把四处守卫逐个退回旧写法，对应测试都变红 ——
+`read_file` 去引号 → 18 failures；`_current_sandbox` 退回 `get_sandbox()` → 6 failures；
+本地回退退回"存在就 copy" → 2 failures；`read_file_bytes` 退回 base64 → 1 failure + 2 errors。
+真容器另验一次含单引号的文件名：`read_file` 读回 `'abc'`，`/tmp/ZZ_PWNED` 未被创建。
+Live 工具级验证：用户 A 经 `SandboxBackendProxy` 取到 230400B 并落盘一致，
+用户 B（无沙箱）返回"文件下载失败"且下载目录里没有他的文件 ——
+第一次跑这里打印过"是否降级: True"，那是 A 那一步留下的同名文件，
+删干净重跑后为 `False`，属探针写法问题，不是代码问题。
+
+**P2 未解决、已记为待办的相邻问题**：
+- `web_fetch.py` 里有 7 处 `f"… '{path}' …"` 形态的直接插值（`:200/:205/:251/:257/:266/:280/:633`，
+  `cat` / `test -f` / `find` / `stat` / `pip install -r`），其中 `path` 来自容器内 `find` 的输出
+  或用户可影响的 skill 目录名。这些是**直接调 `sandbox.execute()`**，绕过了本轮已引号化的
+  `read_file` / `list_dir`，所以 `shlex.quote` 那层保护对它们不生效。修法与本轮同源，
+  但涉及 7 个点的取舍与 `install_skill` 的 P3 改造重叠，留作 P3 一并处理。
+- `read_file`（文本）走 `cat`，`execute()` 的 100_000 字符截断在这里是**静默的**：
+  `ExecuteResponse.truncated` 置位但 `read_file` 没检查。与本轮修的二进制路径是同一类
+  尺寸问题，但改法涉及调用方对短内容的容忍度，没顺手动。
+- `python_exec` / `go_exec` / `node_exec`（`:329-342`）把源码先 `write_file` 到固定
+  临时路径再跑固定命令 —— 入参是**待执行代码**本身，没有"路径注入"可谈，也不该
+  对它们做 `;`/`|` 之类的通用危险字符拒绝（合法代码里就有这些字符）。本轮没动，
+  记在这里是为了下一轮别把它们当漏洞改。
+
+
 

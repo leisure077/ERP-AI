@@ -106,12 +106,13 @@ python -m unittest src.test.test_download_traversal     # 9   下载路径穿越
 python -m unittest src.test.test_thread_ownership       # 18  归属原子认领与删除级联
 python -m unittest src.test.test_identity_http          # 20  cookie 身份 + 越权 404（HTTP 层）
 python -m unittest src.test.test_stream_error_contract   # 5   SSE 带内 error 事件 + done 的顺序
+python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **311 项**（2026-10-24 实测），另有记忆层 34 项：
+发现式全量运行是 **336 项**（2026-10-24 实测），另有记忆层 34 项：
 
 ```bash
 python -m unittest discover -s src/test -t .
@@ -188,3 +189,9 @@ NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack -H 127.0.0.1
    绑回环只是收窄攻击面，**不等于鉴权**：本机任意进程仍可直连 9000 调写操作工具，
    而且审批（HITL）在 agent 中间件层，绕过 agent 就绕过了审批。需要跨机访问时先补
    鉴权，不要图省事设成 `0.0.0.0`。
+
+7. **`ERP_LOCAL_FALLBACK_DIR`（沙箱不可用时的本地回退根）**：`download_sandbox_file` 在
+   当前用户没有绑定沙箱时只会从这一个目录读文件，默认等于下载根
+   `src/download`（`document_generator` 的宿主产物就在这里，所以默认值覆盖全部合法来源）。
+   确实需要从别处取文件时由**运维显式设这个变量**，不要指望模型传绝对路径 ——
+   越出该根、`..`、以及指向根外的符号链接都会被拒并返回"文件下载失败"。
