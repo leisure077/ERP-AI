@@ -3,7 +3,8 @@
 日期：2026-10-23 · 范围：`/api/history` IDOR 与未认证删除、`/api/citations`、`/api/download` 路径穿越、
 `web_fetch` / `install_skill` SSRF、CORS。
 本稿只做取证与方案选择，所有数字来自本轮实测。
-**决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2–P4 待动代码。
+**决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2 已实施（6.1）、P2.5 已实施（6.2）；
+**P3 设计稿见第 7 节（未实施）**；P4 待出稿。
 文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
 `src/test/test_download_traversal.py` 里，文档只写结论与成因。
 
@@ -111,6 +112,8 @@ GET /health  Origin: http://evil.example.com
 
 ### 1.6 `web_fetch` / `install_skill` SSRF
 
+→ **设计稿已出（第 7 节，2026-10-24，未实施）**。本节保留原始取证结论，实测数字与方案以第 7 节为准。
+
 `web_fetch.py:395` 只校验协议；无任何私网/回环/元数据地址拦截（全文 `grep` 无 `ipaddress`、
 无私网判定）；`:414` 是 `follow_redirects=True`，即使加了前置检查也会被跳转绕过。
 请求由**宿主机进程**发出，所以这条路径正好能重新跨过上一轮辛苦建立的回环边界：
@@ -121,6 +124,11 @@ GET /health  Origin: http://evil.example.com
 一处更正（我上轮说过头了）：`_install_dependencies`（`:611-651`）实测**不会**在宿主机 pip 安装 ——
 沙箱不可用时它只记 warning 并跳过（`:646-651`）。风险仍然存在于容器内（执行攻击者指定的依赖集 =
 容器内任意代码执行，且这些文件会被回拷到宿主 skill 目录并持久化进 Store），但"污染宿主机环境"这句不成立。
+
+第二处更正（P3 取证时实测，详见 7.0）：上面"直连 `127.0.0.1:9000/sse` 调写操作工具"这句也过头了。
+`web_fetch` 只有 GET 语义，实测 `GET :9000/sse` 停在 ReadTimeout、`POST /messages` 无有效 session 回 400
+—— 所以**这条通道今天打不到 MCP 的写操作**。它真正打通的是读（`GET :8000/openapi.json` 实测 200 / 9101B /
+13 条路由）与端口探测，以及"以后任何未鉴权路由一出现就被继承"的现成路径。结论方向不变，收益大小按实测下修。
 
 ### 1.7 新发现：MongoDB 自己就是全网卡无鉴权监听
 
@@ -288,7 +296,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P1** | ✅ 已完成：session 签发与校验（`src/api_view/auth.py` + Mongo `auth_sessions`，只存 token 摘要）；`require_thread_member` 挂到 4 条按 thread_id 取数的路由（history 的 messages/delete + chat 的 state/history），另外 2 条 SSE 路由（stream / resume）在路由体内手动认领；`conversations.thread_id` 唯一索引 + `$setOnInsert` 认领；无主旧数据原子认领；删除级联 + 墓碑。**与设计稿的偏差**：没有删 `ChatRequest.user_id/username`，也没有改前端 —— 这两个字段现在不被信任、不参与判定，但保留在 schema 里以免旧前端一次升级就 422；真正该删的是"信它"这件事，不是字段本身 | 认证先于授权（第 0 节），且 CORS 已在 P0 修好，cookie 才安全 | 后端 6 文件 + 测试 38 项 |
 | **P2** | `download_sandbox_file` / `list_sandbox_files` 改用 `get_sandbox()`；本地回退限定根；`shlex.quote` | 跨用户容器读，依赖 P1 的可信 `user_id` 才有意义 | 1 文件 + 测试 |
 | **P2.5** | ✅ 已完成：身份分配策略收口 —— 废除"首访自动采纳无主会话"、旧数据一次性迁进 `local_archive` 归档桶 + 空侧栏显式认领按钮、`auth_sessions` 签发前回收过期行、前端 `page.tsx` 轮询改成"只在流结束时刷新 + 失败退避"。细节见 6.2 | 它改的是 P1 留下的**分配策略**，不是新的授权面；和 P2 混在一个提交里会让"沙箱归属"与"身份归属"两件事在回滚时拆不开 | 后端 3 源文件 + 3 测试文件；前端 8 文件（含新脚本 `check-history.mjs`） |
-| **P3** | `_safe_get` + 逐跳校验 + GitHub 主机名白名单 + 大小上限 + zip slip | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 1 文件 + 测试 |
+| **P3** | 设计稿已出（**第 7 节**，未实施）：`_safe_get` 逐跳校验 + `install_skill` GitHub 主机白名单 + 三层体积预算 + 类型白名单 + zip-slip + `shlex.quote` | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 加一个多段变体 + 测试（规模在 7.5 第 4 条实施时实测） |
 | **P4** | OpenAPI 契约守卫（私有路由必须声明 401/403 且存在 securityScheme）；可选 `X-Service-Key`；MCP token 决策记录 | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 测试 1 文件 |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
@@ -324,7 +332,7 @@ P2 之后 336 项，P2.5 之后 **365 项**）
 | P1 session + 归属收口（及格线版） | **已完成**（新增 38 项测试：数据层 18 + HTTP 层 20；全量 304 项 + 记忆层 34 项通过） | 本次提交，与 P0 分开 |
 | P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | **已完成**（新增 25 项测试；全量 336 项 + 记忆层 34 项通过；另在真容器上做过 before/after 对照，见 6.1） | 本次提交，与 P0/P1 分开 |
 | P2.5 身份分配收口（废自动抢占 + 本机归档显式认领 + 签发前回收过期行 + 前端轮询收口） | **已完成**（新增 29 项：`test_identity_allocation` 28 + `test_thread_ownership` 1；全量 365 项 + 记忆层 34 项 + 前端 `check:history` 45 项通过；真浏览器与 curl 双路复验，见 6.2） | `6f55883`（后端）+ `be79425`（前端），与 P0/P1/P2 分开 |
-| P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip） | 待做 | — |
+| P3 SSRF（`_safe_get` 逐跳校验 + GitHub 主机白名单 + 大小上限 + zip slip + `shlex.quote`） | **设计稿已出（第 7 节，含全部实测数字与测试方案）；代码待做**，等 7.7 的 8 项决策 | — |
 | P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
 | 部署边界：前端 dev server 监听地址 | **已改**：`npm run dev` 现在是 `next dev -H 127.0.0.1`。此前 `next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，同网段设备可经同源 rewrite 打到 `127.0.0.1:8000` 的 `/api/*` 并**领到一个身份**（第 5 节第 1 条的前提被架空）。改完 `netstat` 只剩 `127.0.0.1:3000`，localhost 与 127.0.0.1 两条访问均 200 | `npm run dev` 脚本 |
@@ -422,6 +430,8 @@ Live 工具级验证：用户 A 经 `SandboxBackendProxy` 取到 230400B 并落�
   或用户可影响的 skill 目录名。这些是**直接调 `sandbox.execute()`**，绕过了本轮已引号化的
   `read_file` / `list_dir`，所以 `shlex.quote` 那层保护对它们不生效。修法与本轮同源，
   但涉及 7 个点的取舍与 `install_skill` 的 P3 改造重叠，留作 P3 一并处理。
+  → **P3 取证后更正**：AST 重测实际是 **14 处调用 / 15 个插值项**，且其中只有 `:257` 与 `:279`
+  攻击者可达；完整清单与测法见 **7.5**，本条保留原计数只为说明"当初为什么低估了覆盖面"。
 - `read_file`（文本）走 `cat`，`execute()` 的 100_000 字符截断在这里是**静默的**：
   `ExecuteResponse.truncated` 置位但 `read_file` 没检查。与本轮修的二进制路径是同一类
   尺寸问题，但改法涉及调用方对短内容的容忍度，没顺手动。
@@ -529,6 +539,245 @@ docker exec erp-mongodb mongosh --quiet --eval '
 - 每用户下载子目录（`DOWNLOAD_DIR / user_id / filename`）仍未做，与 P0/P2 同源的那条待办一样挂着。
 - `t-grader-*` 两条探针的处置只到"文档标注"层，数据本身没动（按用户决策）。
 - 浏览器身份的备份/迁移（换机器、换浏览器 = 换身份）没有任何机制，属多用户需求，明确不在及格线内。
+
+---
+
+## 7. P3 SSRF 设计稿（2026-10-24，**未实施**）
+
+范围就是用户指定的四点：`_safe_get` 的逐跳重定向校验、响应体积上限与类型白名单、解压时的 zip-slip 防护、
+以及 `web_fetch.py` 那批 f-string 直接插值改 `shlex.quote` 及其测法。
+**本节只做取证与方案选择，没有改动任何 `src/` 文件**；全部数字来自本轮实测，探针脚本在 `.tmp/`（gitignored）。
+与前面各节同一规矩：不保留可直接复制的攻击请求串，具体形态在实施时以仓库内 canary 固化进测试文件。
+
+### 7.0 威胁模型：这一条跨过了前三轮建立的边界
+
+P0/P1/P2 的全部前提是"只有本机能连上 8000/9000/27017"。`web_fetch` 与 `install_skill` 是**宿主进程里的
+Python 代码主动发 HTTP 请求**，于是它们成了那个前提的旁路：不需要能连进回环，只要让 Agent 去抓一个 URL，
+请求就从回环**内侧**发出去了。
+
+| 入口 | 代码位置 | 能做什么 |
+|---|---|---|
+| `web_fetch` | `web_fetch.py:43-90` | GET 语义的读通道，响应文本直接进 LLM 上下文 |
+| `install_skill` | `web_fetch.py:365-545` | 读 + **解压 + 往沙箱和宿主 skill 目录落盘 + 容器内 pip install** |
+
+威胁来源不必是恶意用户 —— **一段被投毒的网页内容或一条提示注入就够了**。
+
+需要如实记录的现状收益（这是本轮实测的结论，也决定了 P3 的优先级排序）：宿主进程直连
+`http://127.0.0.1:8000/openapi.json` 返回 **200 / 9101B / 13 条路由**，即读通道确实打通；
+但 P0 之后穿越形态取不到文件（`/api/download/nope.txt` 与编码穿越都回 404 `{"detail":"文件不存在"}`），
+P1/P2.5 之后私有路由要 cookie，而宿主进程发出的请求**不带 cookie** → 只会新签一个看到空侧栏的身份；
+MCP 侧 GET 原语打不到写操作（`GET :9000/` → 404 9B、`GET :9000/sse` → ReadTimeout 3.71s、
+`POST /messages` 无有效 session → 400）。所以**今天**这条 SSRF 拿走的是：公共/元信息数据、
+一次准确的内网端口探测（见 7.2 的时序数字），以及一条"以后任何未鉴权路由一出现就被继承"的现成通道。
+按"改绑不等于鉴权"的既有判断，这条要在鉴权面继续扩大之前关掉。
+
+### 7.1 现状：五道检查一道都没有（实测）
+
+| 应有的检查 | 当前代码 | 实测行为 |
+|---|---|---|
+| 地址范围 | `:395` 只判 `startswith(("http://","https://"))`，全仓 `grep ipaddress / is_private / 169.254` = **0 命中** | 直连本机 8000 拿到 200 与 13 条路由 |
+| 重定向 | `:64`、`:414` 都是 `follow_redirects=True` | 两级 302 绕回内网**成功**：最终 200、`response.history` 长度 2 |
+| 体积 | 无上限，且 `Content-Length` 从未被读 | chunked 无长度响应实测 **73MB/s**，`timeout=4` 不触发（httpx 是**单次操作**超时），60s 约 **4406MB**；非流式取 60MB → 进程 RSS **+60.5MB** |
+| 类型 | 无白名单；`_is_archive`（`:584-608`）把 `application/octet-stream` 也算压缩包 | 实测 `_is_archive(url, "application/octet-stream") == True`；一份 shell 脚本文本经 `web_fetch` 原样进上下文 |
+| 解压路径 | `_extract_archive_to_memory`（`:99-144`）对成员名**不过滤 `..`**；`:273` 的 `if '..' in f` 检查的是**已落盘之后**的 skill 目录 listing | 见 7.4：逃逸发生在那句检查之前，listing 根本看不到逃逸出去的文件 |
+
+一处必须写下的**自我更正**：6.1 结尾记的是"7 处直接插值"。用 AST 重测，`web_fetch.py` 里
+`sandbox.execute(f"…")` 共 **14 处调用、15 个插值项，`shlex.quote` 使用次数为 0**（清单见 7.5）。
+其中真正攻击者可达的只有 **2 个通道**，其余属纵深防御 —— 所以"7 处"这个数既低估了覆盖面、
+又高估了危险性，两个方向都会误导下一轮，以 AST 实测为准。
+
+另有一处与本轮顺带发现的功能 bug（不属安全面，但会误导测试）：`_normalize_github_url` 的正则
+`:552-555` 写成 `(?:/tree/([^/]+)(/.+))?`，**分支组要求后面必须再跟 `/.+`**，
+于是仓库页 `/tree/dev` 实测被静默改写成 `refs/heads/main.zip` —— 用户指定的分支丢了。
+同时该函数不能用来混淆主机：`https://github.com.evil.com/p/q` 与
+`https://github.com@evil.com/p/q` 都**不匹配**、原样返回（host 可控性实测为否）。
+而"原样返回"正是重点：**任何非 GitHub 的 URL 都能直接进 `install_skill`**，来源完全不限。
+
+### 7.2 设计一：`_safe_get` —— 逐跳校验，而不是只校验第一个 URL
+
+（命名说明：用户口径里的 `_safe_get` 在本设计里拆成模块级公开函数 `safe_get` + `assert_public_target`，
+因为守卫要跨模块复用、不该是 `web_fetch.py` 的私有函数；语义与要求的是同一个。）
+
+**收口位置**：新模块 `src/agent/net_guard.py`，与 P0 的 `src/agent/download_paths.py` 同构
+（规则只写一处，调用点只能经它取地址）。公开两个函数：
+
+- `assert_public_target(url) -> None`：解析 + 判定，不合格抛 `SsrfBlocked`；
+- `safe_get(url, *, max_bytes, allowed_content_types, deadline, max_redirects=3)`：
+  `web_fetch` 与 `install_skill` 唯一的出口，两个调用点（`:62`、`:412`）都换成它，
+  原样保留 `httpx.get` 等于把守卫留在调用点上——那正是 P0/P2 反复出现的"机制已有、调用点没用"。
+
+**关键取舍：`follow_redirects=False` + 自己跳。** httpx 的 `follow_redirects=True` 无法逐跳插钩子，
+而 7.1 已实测两级 302 在当前写法下可以绕回内网。自己跳的代价是要处理 `Location`，
+收益是每一跳都过一次 `assert_public_target`。本仓库已有先例可依：`jev_router.py:102/109` 就是
+`follow_redirects=False, trust_env=False`。
+
+`assert_public_target` 的判定口径（建议，附实测依据）：
+
+1. 取 `url` 的 host，走 `socket.getaddrinfo` 拿**全部** A/AAAA 记录，**每一个** IP 都必须过
+   `ipaddress.ip_address(x).is_global`；
+2. 判定用"白名单式"的 `is_global`，不要列几个网段了事 —— 黑名单容易漏
+   `::1`、`fc00::/7`、`100.64.0.0/10`（CGNAT）、`169.254.169.254`（云元数据）；
+3. 端口只允许 80/443（等价于"不许指定端口"）。依据：本轮实测回环上三个服务分别落在 27017/9000/8000，
+   允许任意端口等于送一个内网扫描器 —— 实测**开放端口约 0.7s 返回、关闭端口 `ConnectTimeout` 2.71s**，
+   时序差异足以区分；且 `27017` 直接回 HTTP 200（"trying to access MongoDB over HTTP"）。
+4. `httpx` 侧同时设 `trust_env=False`（本机代理环境变量当前为空，写上防部署环境变化）。
+
+跳数与耗时上限：实测合法路径 `codeload.github.com/…/refs/heads/main.zip` 是 **1 跳 200**，
+所以 3 跳足够；httpx 默认上限 20，实测自我指向的 `/loop` 在 **0.74s 内**抛 `TooManyRedirects`，
+即不设上限时"重定向环"是一种廉价的耗时消耗。总耗时必须自己算 deadline：
+`timeout=30` 这类 per-operation 超时在慢速/流式响应下不生效（7.1 的 73MB/s 就是这么来的）。
+
+**DNS rebinding / TOCTOU 的诚实说明**：`getaddrinfo` 判定与实际连接是两次解析，理论上可被
+"第一次给公网 IP、第二次给 127.0.0.1"绕过。彻底做法是解析后锁 IP（自定义 transport + 改写 Host 头），
+成本高且需实测 httpx 行为。本机交付场景建议**先不做**，只把 `127.0.0.1`/`localhost` 这类
+字面量 host 直接拒掉（挡住绝大多数误用与脚本级攻击），并把残余风险记录在本节。这是需要用户确认的决策之一（7.7）。
+
+**白名单分档（需要决策）**：`web_fetch` 是通用网页抓取工具，收紧成"只许 GitHub"会砍掉功能。
+建议两档：
+- `web_fetch`：走"通用拒内网/拒元数据/拒非标端口"，功能不变；
+- `install_skill`：再加一层**主机白名单** `github.com / codeload.github.com / objects.githubusercontent.com /
+  raw.githubusercontent.com`。
+  实测本机网络条件下：`codeload.github.com` 可达（1 跳 200、`application/zip`、9046B），
+  而 `github.com` **ConnectTimeout 12.7s**、`raw.githubusercontent.com` **WinError 10054**。
+  这条直接决定两件事：白名单必须含 `codeload`（否则唯一可用的安装路径被自己挡死），
+  以及 e2e 测试**不能**依赖 `github.com` 仓库页改写形态，只能打 `codeload` 或直接注入字节。
+
+### 7.3 设计二：体积上限 + 类型白名单（防 OOM 与恶意文件）
+
+三层预算，缺一不可（实测每层单独都能被绕过）：
+
+| 层 | 做法 | 为什么必须单独存在（实测依据） |
+|---|---|---|
+| 传输层 | `client.stream` + `iter_bytes` 累计计数，超 `max_bytes` 立即中断 | 非流式 `httpx.get` 拿到 60MB 时 RSS 已 **+60.5MB**；改流式 + 5MB 上限后实测只读 5MB 就断，RSS 不再涨。**Content-Length 存在也不够**：GitHub 那条 zip 的 `Content-Length` 实测为 `None` |
+| 解压前 | `zipfile.infolist()` 的 `file_size` 求和 + 压缩比检查，超预算**不开始解压** | 实测 102190B → 100MB，压缩比 **1026:1**；`infolist()` 读的是中央目录，判定成本几乎为零。现在的 `:285` 那句"单文件 >10MB 才拒绝"发生在**整包已下载并解压之后**，防不住任何东西 |
+| 落盘层 | 单文件上限 + 总量上限 + 成员数上限 | 合法基线实测：`src/skills` 全仓 **17 个文件 / 45077B**，最大源码文件 **3264B**（5079B 那个是 `__pycache__`）。有 4 个数量级的余量，预算可以放心收紧 |
+
+建议取值（供确认，不是结论）：`web_fetch` 传输 4MB（返回上限才 8026 字符；实测当前写法为拿 8026 字符下了
+**8.4MB**，浪费约 1100 倍）；`install_skill` 传输 20MB、解压后总量 50MB、单文件 5MB、成员数 ≤ 200、
+压缩比 > 100 拒。
+
+类型白名单：
+
+- `web_fetch` 只接受 `text/*`、`application/json`、`application/xml` 及 `*+json` / `*+xml`；
+  其余类型**拒绝返回**，而不是截断后照发 —— 现在 `response.text` 会把非文本响应原样吐进上下文（实测）。
+- `install_skill` 只接受显式压缩类型；**`application/octet-stream` 不再自动算压缩包**
+  （改为"仅当 URL 路径以显式压缩扩展名结尾时才算"）。实测该改动不误杀合法路径：
+  GitHub 的 zip 回的是 `application/zip`，不是 `octet-stream`。
+- 白名单之外再加 **magic bytes** 校验（zip 的 `PK\x03\x04`）：Content-Type 是服务器可伪造的，
+  而解压器和落盘逻辑看的是字节。
+
+明确不夸大的一点：类型白名单**不改变**"包内 `requirements.txt` 会在容器被 pip 安装"这个信任面 ——
+那是"在容器里执行攻击者指定的依赖集 = 容器内任意代码执行"（1.6 的更正结论仍然成立，宿主机不受影响）。
+P3 能收紧的是**谁能把包装进来**（主机白名单 + 逐跳校验），不是容器内的执行模型。
+这一条要不要额外加"装依赖前需显式确认"，列进 7.7 决策。
+
+### 7.4 设计三：zip-slip 防护
+
+实测链条（真容器，`python:3.11-slim`）：
+
+| 步骤 | 结果 |
+|---|---|
+| 构造成员名含"跳若干级 + 文件名"的 zip，过 `_extract_archive_to_memory` | 结果字典的**键里就有**那个 `../../../../tmp/…` 形态，未经任何过滤 |
+| 用该键经 `sandbox.write_file` 落盘（即 `:468` 那句话） | 文件**真的落在 `/tmp/`**（root，8B） |
+| 再看 skill 目录的 listing | **没有它** —— 说明 `:273` 那句 `if '..' in f` 检查的是逃逸**之后**的目录，天然看不到逃逸 |
+| 容器根挂载 | `rw`；`/usr/local/lib/python3.11/site-packages` 可写（`exit=0`） |
+
+所以爆炸半径 = **该用户沙箱内任意写**，配合下一次 `python_exec` 的导入路径就是容器内执行。
+宿主侧还有**第二个落点**：`_install_from_sandbox_to_host`（`:293-319`）里 `target = host_skill_dir / rel`（`:308`），
+同一个 `rel` 到这里仍未再校验，而 `files` 列表来自容器内 `find` 的输出 —— 回拷阶段可写源码树。
+
+设计（与 P0 同一套规则，不新写一套）：
+
+1. 净化函数收进 `download_paths.py`，新增 `safe_nested_child(name, root)`
+   （现有 `safe_child` 只接受单段，归档成员天然多段）。规则四条，缺一不可：
+   拒绝对路径与盘符；**拒绝反斜杠形态**（P0 已实测 Windows 上只靠 `Path(name).name` 会被路由放过去）；
+   逐段拒绝 `..`；`resolve()` 后必须 `is_relative_to(root)`。
+2. 判定必须发生在 **`_extract_archive_to_memory` 返回之前**（即"键就是干净的"），
+   而不是等落盘或 listing —— 上面实测的失败正是顺序错了。
+3. 归档类型层面同时拒绝非普通文件成员：tar 的 `issym() / islnk() / isblk() / ischr() / isfifo()`
+   （zip 的外部属性不可信，故 zip 侧靠路径净化 + 落盘后不复用 listing 作可信来源）。
+4. `rel_path = parts[1]`（`:120`、`:133`）这种"剥掉顶层目录"的写法隐含"只有一个顶层目录"的假设，
+   改为**先校验再剥**，剥完再校验一次（防 `..` 藏在被剥掉的那段之外）。
+5. 校验失败的处置与 P0 一致：**整包拒绝**，不做"跳过坏成员继续装"。
+   理由同 P0 的 404 决策 —— 部分接受会让接口变成"哪种写法能过"的探测器。
+
+### 7.5 设计四：那批 f-string 插值改 `shlex.quote`，以及怎么证明它防住了
+
+**先给完整清单**（AST 实测，非人工数）：`sandbox.execute` 首参为 f-string 的调用 **14 处**，
+插值项 **15 个**，`shlex.quote` 出现 **0 次**：
+
+| 行号 | 插值项 | 来源 | 攻击者可达？ |
+|---|---|---|---|
+| `:257` | `py_file` | 容器内 `find` 输出 = **归档成员名** | **是** |
+| `:279`（2 项） | `f` | 同上（`:266` 的 `find -type f \| sort`） | **是** |
+| `:200`、`:205`、`:250`、`:266` | `sandbox_skill_dir` | `:496` 传入的 `sandbox_verify_dir` = `:478` 的 `{sandbox_tmp}/skill` | 否（源头是 `:404` 已 `re.sub(r"[^\w\-]", "_", …)` 的 `skill_name`） |
+| `:445`、`:459`、`:463`、`:474`、`:506` | `sandbox_tmp` | `:433` `f"/tmp/_skill_install_{skill_name}"` | 否（同上） |
+| `:542` | `skill_name` | 同上 | 否 |
+| `:629`、`:637` | `sandbox_req` | `:626` 由 `skill_dir.name` 拼出，而 `skill_dir` 来自已清洗的 `skill_name` | 否 |
+
+结论要写得两面：改 `shlex.quote` 覆盖全部 15 项（纵深防御，且 :404 那条清洗规则一旦被人顺手删掉，
+这 13 项立刻变成活洞），但**本轮唯一真正的注入通道是 `:257` 与 `:279`**，
+因为它们的入参不是已清洗的名字，而是**容器内 `find` 打印出来的字符串** —— 与 P2 修 `read_file` 完全同类。
+
+**实测复现与修复对照**（真容器；构造形态只描述，不写可复制串）：
+把注入形态放进 zip 的**目录名**而不是文件名 —— 单个路径分量不能含 `/`，
+而归档成员名的"目录段"正是允许带引号的字符处，这也是为什么这个洞必须靠归档才能触发。
+
+| 写法 | `cat`（`:257`） | `stat`（`:279`） |
+|---|---|---|
+| 旧：`f"cat '{py_file}'"` | `exit=127`，且**容器内的标记文件被创建** | `exit=127` + 标记被创建 |
+| 新：`shlex.quote` 后插值 | `exit=0`，正常读回文件内容（首行 `import os`），**无标记** | `exit=0`，输出 `2`，无标记 |
+
+一个判据上的坑，必须写进测试说明：**`exit=127` 不等于"注入失败"**。闭合引号后前半段命令已经执行，
+`127` 只是拼出来的后半段找不到可执行文件；所以反向对照的断言必须看**副作用（标记文件是否存在）**，
+不能只看返回码。第一次探针就是因为 `stat` 循环自己把标记重建了，误判成"残留 2 个"，重跑并显式清场后才是上表。
+
+**怎么测试它防住了（四层，含反向对照）**：
+
+1. **结构守卫（AST，不用文本 grep）**：解析 `web_fetch.py`，对每个 `sandbox.execute` 调用断言
+   "其首参 f-string 的每个 `FormattedValue` 都包在 `shlex.quote(...)` 里"，
+   并断言全文件不再出现裸 `f"…{x}…"` 直插。用 AST 的原因与 P2 相同：注释和文档里的引文会让文本 grep 误判，
+   而按文本 grep 曾经真的把测试写红过一次。这层同时是**防回归**：以后新增直接插值会当场失败。
+2. **命令语义单测（不依赖 docker）**：假 sandbox 记录 `execute` 收到的命令字符串，
+   对每个含单引号/空格/`$()`/`;` 形态的输入用 `shlex.split` 复原，
+   断言**复原出的参数个数与值都等于预期**（例如 `cat` 只拿到 1 个参数、该参数就是原文件名）。
+   这比"命令里有没有引号"强：它证明语义没变，注入串被当成一个字面参数。
+   靶子用仓库内 canary 文件，与 `test_download_traversal.py` 同一规矩。
+3. **真容器 e2e（带 skipif）**：有 `erp-sandbox*` 在场时跑，**跳过下载段**
+   （因为 7.2 的回环拦截会让"本地临时 HTTP server"这个天然靶子失效）：
+   直接构造恶意归档字节 → `_extract_archive_to_memory` → `write_file` → `_validate_skill_in_sandbox`，
+   断言 `exit_code` 与副作用（标记文件不存在、`/tmp` 无新增）。
+   归档段与 zip-slip 用例共用同一个恶意包，一次构造覆盖 7.4 与 7.5 两点。
+4. **反向对照**（P2 立的规矩，不做就等于给现状拍照）：
+   把 `:257` 与 `:279` 退回旧写法 → 第 1、2 层应红；去掉 `shlex.quote` 之外的其它项不动 → 只有第 1 层红
+   （证明覆盖面）；去掉 zip-slip 过滤 → 第 3 层转义/落盘测试红；
+   `_safe_get` 改成只校验首个 URL → 302 回环测试红；把体积上限调到无穷 → 流式中断测试红。
+   各层红/绿的具体条数在实施时实测并回填本表，**现在不预先填数**。
+
+### 7.6 本轮明确不做
+
+- 不做 P4（OpenAPI 契约守卫）；
+- 不给 MCP 网关(9000) 与 `/api/download` 加鉴权 —— 那是鉴权面，SSRF 只是它的另一个入口；
+- 不改容器内的执行模型（`_install_dependencies` 仍在容器内 `--target /workspace/python-packages`）；
+- 不做 per-user 下载子目录（P0/P2 同源的旧待办）；
+- 不改 `web_fetch` 的功能面（仍为通用抓取工具），因此与 `install_skill` 分档；
+- 不动 `python_exec` / `go_exec` / `node_exec`（理由同 6.1 末条：入参本身就是待执行代码）。
+
+### 7.7 需要用户确认的决策（每项都配了实测数字）
+
+1. **白名单分档**：`web_fetch` 通用拒内网 + `install_skill` GitHub 四主机？
+   影响：本机 `github.com` 实测 ConnectTimeout **12.7s**、`raw.githubusercontent.com` **WinError 10054**、
+   只有 `codeload.github.com` 可达 → 白名单必须含 codeload，且 e2e 只能打 codeload 或注入字节。
+2. **预算取值**：建议 `web_fetch` 4MB / `install_skill` 传输 20MB、总量 50MB、单文件 5MB、成员 ≤ 200、压缩比 > 100 拒。
+   锚点：合法 skill 全仓 45077B、最大源码文件 3264B；实测 1026:1 的包和 73MB/s 的流。
+3. **`application/octet-stream` 是否继续算合法压缩包**（当前 `_is_archive` 返回 True，实测成立）。
+4. **是否要 resolve-then-connect 防 DNS rebinding**（彻底但成本高；本机交付场景我建议先不做，
+   只拒字面回环 host，并把残余写进文档）。
+5. **跳数上限**（建议 3；合法路径实测 1 跳；httpx 默认 20，自我指向 0.74s 耗尽）。
+6. **容器内装依赖是否加显式确认**：加了更安全，但会破坏"一句话装好 skill"的现有 UX。
+7. **`_normalize_github_url` 的分支丢弃 bug**（`/tree/dev` → `main`，实测）：
+   是顺手在同一 commit 修（属功能修复，会混淆改动边界），还是单列一次小提交？
+8. **AST 结构守卫要不要豁免机制**（如 `# noqa: quoting`）：不留豁免则未来任何合法特例都得改测试。
 
 
 
