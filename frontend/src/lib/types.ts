@@ -103,6 +103,20 @@ export interface SSEPhaseEvent {
   label: string;
 }
 
+/**
+ * 带内错误：后端在**同一个 200 的 SSE 响应里**发 `event: error`，紧跟一个 `event: done`。
+ *
+ * 它和"fetch 被拒"是两条不同的失败通道：后者由 useSSE 的 onError 处理，
+ * 前者必须在这个联合类型里有分支，否则事件被解析出来却被 switch 丢掉，
+ * 表现是"✅ 完成"配着一个永远停在"正在深度思考"的气泡。
+ * （2026-10-24 浏览器实测就是这个状态。）
+ */
+export interface SSEErrorEvent {
+  type: "error";
+  // 后端用 f-string 截断到 200 字符，理论上可能为空串，消费方必须兜底。
+  message?: string;
+}
+
 export type SSEEvent =
   | SSETokenEvent
   | SSEToolStartEvent
@@ -113,7 +127,8 @@ export type SSEEvent =
   | SSEDoneEvent
   | SSEThinkingEvent
   | SSETodoUpdateEvent
-  | SSEPhaseEvent;
+  | SSEPhaseEvent
+  | SSEErrorEvent;
 
 // ===== 中断数据 =====
 export interface InterruptData {

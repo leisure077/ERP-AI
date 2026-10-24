@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "check:citations": "node scripts/check-citations.mjs"
+    "check:citations": "node scripts/check-citations.mjs",
+    "check:stream-error": "node scripts/check-stream-error.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.27.0",

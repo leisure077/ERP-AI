@@ -30,6 +30,9 @@ export function useChat() {
   const toolCallsRef = useRef<ToolCallInfo[]>([]);
   const currentToolIdRef = useRef<string>("");
   const pendingQueueRef = useRef<string[]>([]);
+  // 本轮流是否已经收到过带内 error 事件。用 ref 而不是 state：它只用来在同一轮的
+  // done 里做闸门，不参与渲染，且 done 必须读到**最新**值（state 在同一批事件里还没提交）。
+  const failedRef = useRef<boolean>(false);
 
   const resetAssistantState = useCallback(() => {
     assistantMsgRef.current = "";
@@ -161,8 +164,31 @@ export function useChat() {
           break;
         }
 
+        case "error": {
+          // 带内错误：后端在同一个 200 的 SSE 流里发 event: error，紧接着照常发 done。
+          // 缺这个 case 时，事件被 SSEParser 正常解析出来，却在 switch 里无声消失，
+          // 用户看到的是"✅ 完成"配一个永远停在"正在深度思考"的气泡（2026-10-24 实测）。
+          failedRef.current = true;
+          const detail = (event.message ?? "").trim();
+          setError(detail || "服务在处理这一步时返回了错误，但没有给出说明");
+          setStreaming(false);
+          // 这些瞬时态不会自己收敛，和 useSSE 的 onError 分支保持同一套收尾动作
+          setThinking(false);
+          setPhase("idle");
+          setPhaseLabel("");
+          // 一次失败之后不该再把排队消息自动发出去
+          pendingQueueRef.current = [];
+          setPendingQueue([]);
+          break;
+        }
+
         case "done": {
           setStreaming(false);
+          if (failedRef.current) {
+            // 紧跟在 error 后面的 done 只负责把流收尾。在这里把阶段写成"✅ 完成"、
+            // 把 todo 全标成 complete，等于把一次失败渲染成一次成功。
+            break;
+          }
           setPhase("done");
           setPhaseLabel("✅ 完成");
           setTodoItems((prev) =>
@@ -226,6 +252,7 @@ export function useChat() {
   const doSend = useCallback(
     (content: string) => {
       setError(null);
+      failedRef.current = false;
       setInterrupted(false);
       setInterruptData(null);
       setThinking(false);
@@ -282,6 +309,7 @@ export function useChat() {
       setInterrupted(false);
       setInterruptData(null);
       setError(null);
+      failedRef.current = false;
       setStreaming(true);
       resetAssistantState();
 
@@ -303,6 +331,7 @@ export function useChat() {
     setInterrupted(false);
     setInterruptData(null);
     setError(null);
+    failedRef.current = false;
     setThreadId(uuidv4());
     setPendingQueue([]);
     pendingQueueRef.current = [];
@@ -318,6 +347,7 @@ export function useChat() {
       setInterrupted(false);
       setInterruptData(null);
       setError(null);
+      failedRef.current = false;
       resetAssistantState();
     },
     [abort, resetAssistantState]

@@ -98,12 +98,13 @@ python -m unittest src.test.test_bind_loopback          # 6   监听地址与裸
 python -m unittest src.test.test_download_traversal     # 9   下载路径穿越与 CORS 来源
 python -m unittest src.test.test_thread_ownership       # 18  归属原子认领与删除级联
 python -m unittest src.test.test_identity_http          # 20  cookie 身份 + 越权 404（HTTP 层）
+python -m unittest src.test.test_stream_error_contract   # 5   SSE 带内 error 事件 + done 的顺序
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **304 项**（2026-10-23 实测），另有记忆层 34 项：
+发现式全量运行是 **309 项**（2026-10-24 实测），另有记忆层 34 项：
 
 ```bash
 python -m unittest discover -s src/test -t .
@@ -116,7 +117,13 @@ python -m unittest discover -s src/test -t .
 cd frontend
 npx tsc --noEmit
 npx next build
+npm run check:citations       # 17  引用归一化（编译纯 TS 模块后在 node 里跑）
+npm run check:stream-error    # 21  SSE 解析 + useChat 的 error 分支接线
 ```
+
+两个 check 脚本都是"编译真实源码再喂真实输入"，不是复制一份逻辑：
+`check-stream-error.mjs` 把后端那串字节直接交给 `sse-parser.ts`，再对 `useChat.ts` 的
+switch 结构做接线断言（缺 `case "error"`、或闸门写在 `setPhase("done")` 之后都会红）。
 
 ## 评测
 

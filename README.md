@@ -373,8 +373,9 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **304 项**（2026-10-23 实测，`python -m unittest discover -s src/test -t .`），
-另有记忆层 34 项需按模块运行。下面按文件列出的条数只是入口指引，已落后于实际
+全量发现式运行 **309 项**（2026-10-24 实测，`python -m unittest discover -s src/test -t .`），
+另有记忆层 34 项需按模块运行、前端两条纯 TS 检查（`npm run check:citations` 17 项 /
+`npm run check:stream-error` 21 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
 
 ```bash
@@ -390,7 +391,10 @@ python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
 python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 15 监听地址 + 下载路径穿越/CORS
 python -m unittest src.test.test_thread_ownership src.test.test_identity_http    # 38 身份签发 + 归属认领 + 删除级联
+python -m unittest src.test.test_stream_error_contract  # 5   SSE 带内 error 事件契约（前端靠它显式报错）
 python -m src.test.test_memory_layer                   # 34  三层记忆
+cd frontend && npm run check:citations                 # 17  引用归一化与告警（纯 TS 模块编译后跑）
+cd frontend && npm run check:stream-error              # 21  SSE 解析 + useChat 的 error 分支接线
 ```
 
 Windows 控制台下需先设 `PYTHONIOENCODING=utf-8`，否则 `env_utils.load_env()` 打印告警时会抛 `UnicodeEncodeError`。
