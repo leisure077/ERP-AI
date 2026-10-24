@@ -111,3 +111,27 @@ export async function deleteConversation(threadId: string): Promise<void> {
   });
   if (!res.ok) throw new Error(`Delete failed: ${res.status}`);
 }
+
+// ===== 本机旧会话归档（P2.5）=====
+//
+// 后端不再把 default_user / user-001 的旧会话自动交给"第一个访问的人"。
+// 这些会话现在挂在 `local_archive` 名下，任何人都看不到，只能由用户在这里
+// 显式点一次认领。状态接口只回数量不回标题 —— 侧栏为空时不需要先泄露内容
+// 才能决定要不要问用户。
+
+export async function getArchiveCount(): Promise<number> {
+  const res = await fetch(`${BASE_URL}/history/archive`);
+  if (!res.ok) throw new Error(`Archive status failed: ${res.status}`);
+  const data = await res.json();
+  return typeof data.available === "number" ? data.available : 0;
+}
+
+export async function claimArchive(): Promise<number> {
+  // 必须是 POST：转移归属是写操作，GET 会被预取和"顺带访问"触发。
+  const res = await fetch(`${BASE_URL}/history/archive/claim`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Archive claim failed: ${res.status}`);
+  const data = await res.json();
+  return typeof data.claimed === "number" ? data.claimed : 0;
+}

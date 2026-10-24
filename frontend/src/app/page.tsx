@@ -6,6 +6,10 @@ import ChatArea from "@/components/chat/ChatArea";
 import { useChat } from "@/hooks/useChat";
 import { useHistory } from "@/hooks/useHistory";
 import { getMessages } from "@/lib/api";
+import {
+  HISTORY_REFRESH_DELAY_MS,
+  shouldRefreshAfterStream,
+} from "@/lib/historyPolicy";
 import { normalizeCitations, normalizeInvalidCitations } from "@/lib/citations";
 import {
   CITATION_FIXTURE_ENABLED,
@@ -31,15 +35,23 @@ export default function Home() {
     loadThread(CITATION_FIXTURE_THREAD_ID, citationFixtureMessages());
   }, [loadThread]);
 
-  // 聊天结束后自动刷新历史列表
+  // 聊天结束后刷新历史列表 —— 只在那一次"由播完断"的边沿上触发。
+  //
+  // 旧写法有两个自我维持的毛病，合起来是实测到的 ~1 请求/秒（10 次/10 秒）：
+  // 1. 命中分支时 `return` 掉了，`wasStreaming.current` 从没被写回 false，
+  //    于是条件永远为真；
+  // 2. 依赖里放的是整个 `history` 对象（每次渲染都是新的），effect 每帧重跑。
+  // 现在：先无条件写回 ref，再判断边沿；依赖换成稳定的 `history.refresh`
+  // （useHistory 里是 useCallback([]) 的返回值，引用不变）。
+  const refreshHistory = history.refresh;
   useEffect(() => {
-    if (wasStreaming.current && !chat.streaming) {
-      // 延迟 500ms 等待后端保存完成
-      const timer = setTimeout(() => history.refresh(), 500);
-      return () => clearTimeout(timer);
-    }
+    const finished = shouldRefreshAfterStream(wasStreaming.current, chat.streaming);
     wasStreaming.current = chat.streaming;
-  }, [chat.streaming, history]);
+    if (!finished) return;
+    // 延迟一点等后端把 display_messages 落库完成
+    const timer = setTimeout(refreshHistory, HISTORY_REFRESH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [chat.streaming, refreshHistory]);
 
   const handleSelectThread = useCallback(
     async (threadId: string) => {
@@ -103,6 +115,9 @@ export default function Home() {
         onNewChat={chat.newChat}
         onSelectThread={handleSelectThread}
         onDeleteThread={handleDeleteThread}
+        archiveAvailable={history.archiveAvailable}
+        claiming={history.claiming}
+        onClaimArchive={history.claimLegacy}
       />
       <ChatArea
         messages={chat.messages}
