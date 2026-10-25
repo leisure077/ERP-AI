@@ -102,19 +102,27 @@ class TestSafeChildUnit(unittest.TestCase):
         outside_dir.mkdir()
         (outside_dir / "leaked.csv").write_bytes(b"not-yours")
         link = self.root / "leak"
+        first_error: OSError | None = None
         try:
             link.symlink_to(outside_dir / "leaked.csv")
         except OSError as exc:
+            first_error = exc
+        # `symlink_to` 在受限文件系统/沙箱里会**静默不生效**：不抛异常，也不建文件。
+        # "没抛异常"不等于"链接建成了"，所以必须复核一次 —— 否则这条用例会在
+        # "链接根本不存在"的情况下断言失败，看起来像守卫漏了，其实是环境没给它靶子。
+        if not link.is_symlink():
             if sys.platform != "win32":
-                raise
+                raise first_error or AssertionError(f"符号链接没建成：{link}")
             # 非提权进程建不了符号链接（WinError 1314）；目录联接不需要提权，
             # resolve() 同样会穿过它，所以拿它做后备而不是 skip。
             done = subprocess.run(
                 ["cmd", "/c", "mklink", "/J", str(link), str(outside_dir)],
                 capture_output=True,
             )
-            if done.returncode != 0:
-                self.skipTest(f"本环境既不能建符号链接也不能建目录联接：{exc}")
+            if done.returncode != 0 or not link.exists():
+                self.skipTest(
+                    f"本环境既不能建符号链接也不能建目录联接：{first_error!r}"
+                )
         self.assertIsNone(safe_child("leak", self.root),
                           "跟着链接解析后已经出了根，归属那条没兜住")
         # 反向对照：同一个根、同一个函数，普通单段名必须仍然放过 ——

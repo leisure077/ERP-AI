@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
+import sys
 import tarfile
 import unittest
 import zipfile
@@ -153,7 +155,20 @@ class TestSafeNestedChild(unittest.TestCase):
             try:
                 link.symlink_to(outside, target_is_directory=True)
             except OSError:
-                self.skipTest("创建符号链接需要额外权限，本机跳过")
+                pass
+            # 两种情况都必须复核："抛异常" 与 "不抛但什么都没建"（沙箱/受限文件系统
+            # 会静默忽略 symlink）。只认异常的话，用例会在没有靶子的情况下断言失败 ——
+            # 看起来像守卫漏了，其实是环境没给它一个指向根外的链接。
+            if not link.is_symlink():
+                if sys.platform != "win32":
+                    self.skipTest(f"符号链接没建成：{link}")
+                # 目录联接不需要提权，`resolve()` 同样会穿过它，判据一致。
+                done = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                    capture_output=True,
+                )
+                if done.returncode != 0 or not link.exists():
+                    self.skipTest("本环境既不能建符号链接也不能建目录联接")
             self.assertIsNone(safe_nested_child("link/secret.txt", root))
 
 
