@@ -10,8 +10,10 @@
 网段任意设备，而且审批（HITL）在 agent 中间件层、不在 MCP 层，直连网关根本不经审批。
 这个状态可以无声存在任意久 —— 没有任何一条测试会因为绑了 0.0.0.0 而变红。
 
-注意本文件的边界：绑回环只是**收窄攻击面，不是鉴权**。它不保证本机进程不能调用，
-更不覆盖 history / citations / download 的未鉴权问题（见项目 MEMORY 待办）。
+注意本文件的边界：绑回环只是**收窄攻击面，不是鉴权**。它不保证本机进程不能调用；
+history / citations / download 的鉴权与归属已由 P1/P5 补上（cookie 身份 + 目录即归属），
+但那是另一套机制，与这里的监听地址断言互不替代 —— 把 host 设成 0.0.0.0 依然会让
+零登录签发变成"谁来都发一个身份"的开放口（成因与决策见 docs/AUTH_DESIGN.md 第 5 节）。
 """
 from __future__ import annotations
 
@@ -74,7 +76,9 @@ class TestServerBindAddress(unittest.TestCase):
         self.assertNotIn(
             default,
             WILD_BINDS,
-            "/api/history 与 /api/download 尚无鉴权，不能对局域网可达",
+            "绑全网卡就把剩下的无鉴权面（MCP 网关）暴露给同网段；"
+            "/api/history 已由 P1 按身份限会话、/api/download 已由 P5 按身份限根，"
+            "但零登录签发的口子仍然只在回环上成立（见 docs/AUTH_DESIGN.md 第 5 节决策一）",
         )
         self.assertEqual(default, "127.0.0.1")
 

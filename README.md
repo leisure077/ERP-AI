@@ -317,16 +317,18 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 两个后端进程默认只监听 `127.0.0.1`。`/api/history`、`/api/citations`、`/api/chat` 已经走
 服务端签发的 session cookie（零登录，无需登录页；身份不再由客户端 `user_id` 决定），
-但 MCP 网关和 `/api/download` 仍无鉴权，本项目按本机交付。因此客户端地址必须用数字回环
+`/api/download/{filename}` 从 P5 起也按身份限根（只能取自己 `data/downloads/{user_id}/` 里的文件），
+但 MCP 网关仍无鉴权，本项目按本机交付。因此客户端地址必须用数字回环
 而不是 `localhost`，否则可能被解析成 `::1` 而连不上。绑回环只是收窄攻击面、不等于鉴权，
 跨机访问前需要先补鉴权，别直接把 `MCP_HOST` 设成 `0.0.0.0`。
 
-这条边界在契约层面也有守卫（P4）：`/openapi.json` 里 13 条操作中 **10 条挂着 `security`**
-（安全方案是 `apiKey` + **`in: cookie`**），6 条归属路由声明**真实会返回的 404** —— 刻意不写
-401/403：零登录下 `resolve_identity` 没有拒绝分支，而 403 等于承认"这个会话存在但不是你的"。
-`/api/download/{filename}` 如实标为公开，但清单的 `reason` 里必须留着"待办：归属"，
-新增路由忘了登记档位会让 `src/test/test_openapi_contract.py` 直接红（成因见
-[`docs/AUTH_DESIGN.md` 第 8 节](docs/AUTH_DESIGN.md)）。
+这条边界在契约层面也有守卫（P4）：`/openapi.json` 里 13 条操作中 **11 条挂着 `security`**
+（安全方案是 `apiKey` + **`in: cookie`**），7 条路由声明**真实会返回的 404** —— 刻意不写
+401/403：零登录下 `resolve_identity` 没有拒绝分支，而 403 等于承认"这个会话/文件存在但不是你的"。
+`/api/download/{filename}` 从 P4 的"如实标为公开 + `reason` 留待办"升到了新档 `OWNER_PATH`
+（归属由目录决定，不走 thread_id；URL 里不含身份 id），清单与代码不一致时
+`src/test/test_openapi_contract.py` 直接红（成因见
+[`docs/AUTH_DESIGN.md` 第 8 节](docs/AUTH_DESIGN.md) 与第 9 节）。
 
 零登录下的身份分配（P2.5 起）：**新访客只会看到自己的空历史**，不会再自动采纳任何未认领的旧会话。
 鉴权改造之前留下的 `default_user` / `user-001` 数据在首次启动时一次性迁进本机归档桶，
@@ -393,9 +395,11 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **512 项**（2026-10-25 实测，`python -m unittest discover -s src/test -t .`；
+全量发现式运行 **555 项**（2026-10-25 实测，`python -m unittest discover -s src/test -t .`；
 其中 P3 出站守卫新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22，
-P4 契约守卫新增 48 项：正向 28 + 进程内反向对照 20），
+P4 契约守卫新增 48 项：正向 28 + 进程内反向对照 20，
+P5 下载归属新增 43 项：`test_download_ownership` 36（含进程内反向对照 6）+ `test_download_traversal` +2 +
+`test_openapi_contract` +5（新档 `OWNER_PATH`），`test_sandbox_ownership` 25 项只改假设未增条数），
 另有记忆层 34 项需按模块运行、前端三条纯 TS 检查（`npm run check:citations` 17 项 /
 `npm run check:stream-error` 21 项 / `npm run check:history` 45 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
@@ -411,15 +415,16 @@ python -m unittest src.test.test_citation_render       # 17  引用编号与持�
 python -m unittest src.test.test_citation_resolver     # 18  引用详情解析
 python -m unittest src.test.test_review_routing_dataset # 12  路由数据集与冻结性
 python -m unittest src.test.test_hybrid_review         # 15  混合审查路由
-python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 17 监听地址（含前端 dev server）+ 下载穿越/CORS
+python -m unittest src.test.test_bind_loopback src.test.test_download_traversal  # 19 监听地址（含前端 dev server）+ 下载穿越/CORS（穿越 11 项）
 python -m unittest src.test.test_thread_ownership src.test.test_identity_http    # 39 身份签发 + 归属认领 + 删除级联
 python -m unittest src.test.test_identity_allocation   # 28  身份分配收口：无自动抢占 + 本机归档认领 + 过期会话清理
 python -m unittest src.test.test_stream_error_contract  # 5   SSE 带内 error 事件契约（前端靠它显式报错）
-python -m unittest src.test.test_sandbox_ownership      # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
+python -m unittest src.test.test_sandbox_ownership      # 25  沙箱归属 + 宿主回退根（P5 起随身份下沉）+ shell 引号 + tar 流读取
+python -m unittest src.test.test_download_ownership     # 36  下载根移出源码树 + per-user 目录即归属 + 读写同根（含进程内反向对照 6 条）
 python -m unittest src.test.test_ssrf_net_guard         # 38  出站唯一出口：逐跳校验 + 预算 + 类型白名单
 python -m unittest src.test.test_archive_defense        # 28  zip-slip + 三层归档预算 + 字节签名 + 回拷落点
 python -m unittest src.test.test_skill_command_quoting  # 22  execute 插值守卫（AST/语义/真 shell 副作用/真容器）
-python -m unittest src.test.test_openapi_contract        # 48  OpenAPI 契约守卫（清单↔产物↔依赖图/AST，含 20 条反向对照）
+python -m unittest src.test.test_openapi_contract        # 53  OpenAPI 契约守卫（清单↔产物↔依赖图/AST；正向 29 + 反向对照 24，P5 加了 OWNER_PATH 这一档）
 python -m src.test.test_memory_layer                   # 34  三层记忆
 cd frontend && npm run check:citations                 # 17  引用归一化与告警（纯 TS 模块编译后跑）
 cd frontend && npm run check:stream-error              # 21  SSE 解析 + useChat 的 error 分支接线

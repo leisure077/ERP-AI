@@ -68,8 +68,9 @@ cd frontend && npm run dev                # 127.0.0.1:3000
 
 两个后端进程都只绑 IPv4 回环。`/api/history`、`/api/citations`、`/api/chat` 已有服务端签发的
 session cookie（零登录：没有 cookie 时后端自动领一个身份，不需要登录页），
-但 MCP 网关和 `/api/download` 仍无鉴权。想从另一台机器打开页面，光改前端不够 ——
-见「已知环境问题」第 5、6 条。
+`/api/download/{filename}` 从 P5 起按身份限根（只能取自己 `data/downloads/{user_id}/` 里的文件，
+别人的文件名在你的根里不存在 → 与"文件不存在"共用 404），但 MCP 网关仍无鉴权。
+想从另一台机器打开页面，光改前端不够 —— 见「已知环境问题」第 5、6 条。
 
 身份这件事对本地开发有一个直接影响：**清 cookie 就等于换了一个人**，之前那些会话不会出现在
 列表里（它们仍属于旧身份，只有旧身份能看到）。调试时想"重置用户"就清 cookie，
@@ -108,27 +109,30 @@ python -m unittest src.test.test_review_routing_dataset # 12  路由数据集冻
 python -m unittest src.test.test_hybrid_review          # 15  混合审查路由
 python -m unittest src.test.test_resume_contract        # 3   前后端请求体契约
 python -m unittest src.test.test_bind_loopback          # 8   监听地址（后端/MCP/前端 dev server）与裸 localhost
-python -m unittest src.test.test_download_traversal     # 9   下载路径穿越与 CORS 来源
+python -m unittest src.test.test_download_traversal     # 11  下载路径穿越（单段净化 + resolve 后归属）与 CORS 来源
 python -m unittest src.test.test_thread_ownership       # 19  归属原子认领与删除级联
 python -m unittest src.test.test_identity_http          # 20  cookie 身份 + 越权 404（HTTP 层）
 python -m unittest src.test.test_identity_allocation    # 28  身份分配收口：无自动抢占 + 本机归档认领 + 过期会话清理
 python -m unittest src.test.test_stream_error_contract   # 5   SSE 带内 error 事件 + done 的顺序
-python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + 宿主回退根 + shell 引号 + tar 流读取
+python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + 宿主回退根（随身份下沉）+ shell 引号 + tar 流读取
+python -m unittest src.test.test_download_ownership      # 36  下载根在源码树外 + per-user 目录即归属 + 读写同根（含 6 条进程内反向对照）
 python -m unittest src.test.test_ssrf_net_guard          # 38  出站唯一出口：逐跳校验/预算/类型白名单
 python -m unittest src.test.test_archive_defense         # 28  zip-slip、三层归档预算、字节签名、回拷落点
 python -m unittest src.test.test_skill_command_quoting   # 22  sandbox.execute 插值守卫（AST+语义+真 shell+真容器）
-python -m unittest src.test.test_openapi_contract        # 48  OpenAPI 契约守卫：清单↔产物↔依赖图/AST（含 20 条反向对照）
+python -m unittest src.test.test_openapi_contract        # 53  OpenAPI 契约守卫：清单↔产物↔依赖图/AST（正向 29 + 反向对照 24）
 
 # P4 交付时另有两份**一次性取证脚本**，写在 gitignored 的 `.tmp/` 里、**不在仓库中**：
 #   .tmp/zz_p4_on_disk_control.py  改真文件 → 跑守卫子进程 → finally 按字节还原（9 轮，红 1–11 条）
 #   .tmp/zz_p4_live_openapi.py     用 TestClient 实拿 /openapi.json，验证的是出口而不是函数返回值
-# 要复现就按 docs/AUTH_DESIGN.md 8.4 的表自己搭一份；仓库里的 20 条进程内对照已经常驻全量。
+# P5 的落盘对照同理：.tmp/zz_p5_reverse_controls.py（7 轮，改真实源码 → 跑 unittest 子进程 →
+#   sha256 逐字节还原；跑前预检 `# CONTROL` 残留）。各轮的红项数与归属见 docs/AUTH_DESIGN.md 9.7.2。
+# 要复现就按 docs/AUTH_DESIGN.md 8.4 / 9.7.2 的表自己搭一份；仓库里的进程内对照已经常驻全量。
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **512 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项；唯一 skip 是本机无建符号链接权限那条），
+发现式全量运行是 **555 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项；唯一 skip 是本机无建符号链接权限那条），
 另有记忆层 34 项：
 
 ```bash
@@ -212,8 +216,17 @@ NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack -H 127.0.0.1
    而且审批（HITL）在 agent 中间件层，绕过 agent 就绕过了审批。需要跨机访问时先补
    鉴权，不要图省事设成 `0.0.0.0`。
 
-7. **`ERP_LOCAL_FALLBACK_DIR`（沙箱不可用时的本地回退根）**：`download_sandbox_file` 在
-   当前用户没有绑定沙箱时只会从这一个目录读文件，默认等于下载根
-   `src/download`（`document_generator` 的宿主产物就在这里，所以默认值覆盖全部合法来源）。
+7. **下载根与本地回退根（`ERP_DOWNLOAD_DIR` / `ERP_LOCAL_FALLBACK_DIR`）**：下载根默认是
+   `data/downloads`（**在源码树外**，已进 `.gitignore`；P5 之前的根是 `src/download`）。
+   真正被读写的永远是它的**按身份分段**的子目录 `data/downloads/{user_id}/` —— 三个写入点
+   （`document_generator` 的宿主分支、`download_sandbox_file` 的两条分支）与 `/api/download`
+   都只认当前 cookie 身份那一个目录，所以"目录即归属"：别人的文件名在你的根里不存在，
+   与"文件不存在"共用 404，URL 里也不带身份 id。
+   `ERP_LOCAL_FALLBACK_DIR`（沙箱不可用时 `download_sandbox_file` 的读取根）**默认跟着身份下沉**，
+   运维显式设置时才按设置的目录原样用（不再拼 `{user_id}`）。
    确实需要从别处取文件时由**运维显式设这个变量**，不要指望模型传绝对路径 ——
    越出该根、`..`、以及指向根外的符号链接都会被拒并返回"文件下载失败"。
+   注意两处换根的限制：`user_download_root()` 是**调用时**读 `ERP_DOWNLOAD_DIR`，但
+   `web_main` 里那个按值 import 的 `DOWNLOAD_DIR` 不受 patch 影响（写测试时的坑，见
+   `docs/AUTH_DESIGN.md` 9.7.3 第 4 条）；另外身份段本身也要过单段净化，含 `/`、`\`、`..`
+   的 id 会直接被拒（返回 `None`），调用方必须当"拒绝"处理，不许回退到整根。
