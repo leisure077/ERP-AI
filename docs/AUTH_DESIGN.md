@@ -303,7 +303,8 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P6** | ✅ 已完成（决策一/二 = `7241191`，决策三 = `f76c767`）：**三条口径同日全部确认为 A**。除设计稿列的三项之外，实施时还多修了一处它没预见的缺陷 —— 仓库里那份 seccomp 档案本身缺 `arch_prctl`/`ioctl`，一挂上任何 glibc 进程都起不来（`Cannot allocate TLS block`），见 10.8.3 第 4 条。容器侧 `download_skill.py` 的处置、`curl \| bash` 教唆文本的处置、以及 `sandbox_setup.py` 那个"seccomp 传路径 + 静默回退 basic"要不要本轮一起修。**靶子已被实测更正**：`zf.extractall` 的经典路径穿越在容器 3.11.17 与宿主 3.12.9 上都逃不出目标目录，所以要清的是"无门禁出站 + 先解后验 + 静默覆盖 + 无预算"这四点 | 它是宿主 `install_skill`（P3 已加固）之外的**第二份裸实现**，而 `execute` 工具实测在册且**不在 HITL 名单**里；另外三条在跑沙箱实测**一条防护都没生效**，这直接决定"容器里执行"能不能继续当风险隔离来引用 | 预计删除 2 个文件 + 改 1 个 SKILL.md +（若修底座）`sandbox_setup.py` 两行 + 新测试 **30 ~ 60 项**，555 → **585 ~ 620** |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
-P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，P5 之后 555 项，**P6 之后 579 项**）
+P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，P5 之后 555 项，P6 之后 579 项，
+10.10 之后 590 项，**10.11 + 测试环境清理之后 632 项**；口径见 10.12.4）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -1452,9 +1453,9 @@ B 档归属 + 反向对照，决策四只选 1"，所以 9.3 改动清单第 4 �
 
 - **不给 `execute` 加运行期命令白名单**（决策二 C，理由与可绕过性写在 10.2）。
 - **不动容器网络模式**（`bridge` → `none` 会打断三处容器内 pip 安装，见 10.2 决策三 C 的行号）。
-- **不修 `execute` 的 `timeout` 参数被忽略**这个问题（`custom_opensandbox.py:98-157` 收参不传参）：
+- ~~**不修 `execute` 的 `timeout` 参数被忽略**这个问题（`custom_opensandbox.py:98-157` 收参不传参）：
   它是真缺陷，但属于沙箱资源治理，与"下载/执行面"不同一条线；决策三选 A 之后有 pids/cpu 上限兜底，
-  风险降级为"慢"而不是"失控"。**记为待办**。
+  风险降级为"慢"而不是"失控"。**记为待办**。~~ → **已由 10.11 收口**（2026-10-25 同日）。
 - 不做 DNS rebinding 防护、不加 MCP token / `X-Service-Key`（沿用 P3/P5 的未做记录）。
 - **不删**任何已退出容器：`docker ps -a` 实测还有 7 台 `erp-sandbox-warm-*` 处于 Exited(137)（2 周前），
   按"只 stop 不 rm"的规矩原样留着。顺带记录一个事实：本项目自己的代码里就有
@@ -1763,6 +1764,178 @@ WARNING 日志；`cat` 继承；`edit_file` 拒绝且**一条写回命令都不�
 - `read_file` 没有换成 tar 流：换成 `read_file_bytes` + 解码能彻底消掉上限，
   但那会把"给模型看的文本读取"变成无界内容灌进上下文，属另一个决定（分页/截断策略），
   不在"给个明确的截断提示"这条口径里。
+
+### 10.11 收口第四项（2026-10-25）：`execute(timeout=...)` 真的生效
+
+用户口径："补 `execute` 的 `timeout`"（10.6 里挂着的那条待办）。
+
+#### 10.11.1 事实前提（`inspect` 实测，不是回忆）
+
+```
+Container.exec_run(self, cmd, stdout, stderr, stdin, tty, privileged, user,
+                   detach, stream, socket, environment, workdir, demux)
+APIClient.exec_start(self, exec_id, detach, tty, stream, socket, demux)
+APIClient.exec_create(self, container, cmd, stdout, stderr, stdin, tty,
+                      privileged, user, environment, workdir, detach_keys)
+```
+
+三个签名里**都没有 timeout**。于是有两条推论，决定了这一刀只能这么切：
+
+1. **宿主侧"等一会儿不等了"不是超时**。它只能做到"放弃读取"，容器里的进程照样在跑，
+   而且下次 `execute` 还会撞上同一个容器 —— 那是"慢"，不是"被终止"。
+2. **唯一能落到容器里的位置就是命令本身**。所以 `timeout` 必须成为命令的一部分，
+   而不是 SDK 的一个参数。
+
+这条前提被用例直接钉住：`test_reverse_control_no_wrapper_means_no_timeout_at_all`
+对**真实 docker SDK** 的 `Container.exec_run` 签名断言"没有 timeout 形参"。
+哪天 SDK 加了这个形参，它会红并提示重写本节 —— 那时候正解可能变成"直接传下去"。
+
+#### 10.11.2 落地：容器内 coreutils `timeout` 当入口进程
+
+```python
+cmd=[
+    "timeout", "-k", str(TIMEOUT_KILL_GRACE_SECONDS), str(seconds),
+    "bash", "-c", f"cd {self._work_dir} && {command}",
+]
+```
+
+三件事各有理由，缺一条就退化：
+
+| 决定 | 理由 |
+|---|---|
+| `timeout` 放在 **argv[0]** | 它得是容器内那条命令的父进程，才能对**整个进程组**发信号；放到末尾就只是 `bash` 的兄弟进程，谁也收不到 |
+| 传 **argv 列表**，不拼字符串 | 命令文本里的分号、竖线、反引号、`$()` 依然是 `bash -c` 的**一个**参数，不会因为多了一层包装被再解析一次（用例 `test_command_with_metacharacters_stays_a_single_argv_element` 逐字钉住） |
+| `-k 5` | SIGTERM 之后 5 秒不退出就补 SIGKILL。只发 TERM 对 `trap '' TERM` 的命令无效 |
+
+容器实测自带：`/usr/bin/timeout`（GNU coreutils 9.7，Debian 包）。
+**前置条件必须写下来**：镜像若没有 coreutils，所有命令会 `exit 127` + stderr `timeout: not found`。
+这是**响亮**失败（不是静默），且本项目的镜像自带，所以不加版本探测。
+
+#### 10.11.3 判据：退出码与墙上时钟，两个都要满足
+
+| 退出码 | 含义 |
+|---|---|
+| 124 | 到点，收到 SIGTERM（GNU `timeout` 的固定值） |
+| 137 | 128+9：`-k` 补的 SIGKILL；**也可能是容器内进程被外部 SIGKILL（例如 OOM）杀掉** |
+
+- **只看退出码会天天误报**：用户命令里写 `timeout 1 sleep 3`，退出码也是 124。
+  真机实测：预算给 30 秒时它 1.11 秒就返回 124，此时**不能**报成本次超时
+  （用例 `test_124_without_clock_hit_is_not_reported`）。
+- **只看时钟会误判**：跑满预算但成功返回 0 的命令不是超时（`test_success_after_a_long_run_is_not_reported`）。
+- 两个同时成立时，只能是外面那层包装动的手。容差取 `elapsed >= max(seconds - 1, 0)`：
+  晚 1 秒以内仍算到点（容器调度抖动），晚 2 秒以上不算（`test_clock_tolerance_boundary` 两侧都钉）。
+- `seconds == 1` 时容差为 0，任何 124 都算超时。这是**刻意**的取舍，用例
+  `test_one_second_budget_counts_any_124_as_timeout` 把话说清楚：1 秒预算下
+  "命令自己 124" 与 "被我们杀掉" 在时钟上无法区分，宁可多报也不漏报（漏报的代价是进程还在跑）。
+
+#### 10.11.4 参数校验：宁报错，不静默替换
+
+| 入参 | 行为 | 为什么 |
+|---|---|---|
+| `None` | 用 `self._default_timeout` | `BaseSandbox.execute` 的契约原文（"If `None`, uses the backend's default timeout"）；本轮修的就是"承诺了但没落地" |
+| 显式整数 | 覆盖实例默认 | — |
+| 浮点 | 按整秒截断（7.9 → 7） | docker/`timeout` 只认整秒；为 7.9 整单拒绝没有好处 |
+| `0` / 负数 | `ValueError`，**一条命令都不发** | 0 想表达什么无从猜；静默换成 120 秒正是本轮在修的病。要"几乎不限"就给个大值 |
+| `True` / `False` | `ValueError` | `isinstance(True, int)` 为真 —— 放过它等于把 `timeout=True` 解释成 1 秒 |
+| `"30"` / 其它 | `ValueError` | 不猜字符串 |
+
+校验发生在 `exec_run` **之前**，用例用"发出去的命令条数为 0"来断言，而不是只看异常
+（只看异常说明不了命令有没有已经发出去）。
+
+#### 10.11.5 测试与反向对照
+
+新模块 `src/test/test_sandbox_execute_timeout.py`，**32 项**。假只假到 `container.exec_run`
+那一层，`_timeout_seconds` 的校验、argv 组装、双判据、提示文案、WARNING 日志全部跑仓库实现
+（理由同 10.10：把 `execute()` 整个换成假沙箱，没人验证包装在不在）。
+
+落盘反向对照 4 轮（`.tmp/zz_1011_reverse_control.py`，备份 + sha256 逐字节还原）：
+
+| 轮次 | 拆掉的防线 | 红的用例 | 归属与观察 |
+| --- | --- | --- | --- |
+| R1 | argv 回到旧形状（拆掉 `timeout` 包装） | **7 项红**：argv 形状、入口位置、元字符、`None`→默认、显式覆盖、`-k` 同源、浮点截断 | 红全部落在"包装在不在/秒数有没有传下去"一处，归属干净。**超时判定类用例仍绿**：判据不读 argv，所以这次拆解只打包装、不打判据 —— 两件事确实是分开的 |
+| R2 | 双判据退回只看退出码 | **2 项红**（按 subTest 展开 3 条）：`test_124_without_clock_hit_is_not_reported`、`test_clock_tolerance_boundary` | 这正是"命令自己 124"会被误报的那条。绿的那些（其它非零码、137 文案）不受影响，说明红的位置精确 |
+| R3 | 容差从 `seconds-1` 收紧到 `seconds` | **2 项红**：`test_clock_tolerance_boundary`、`test_one_second_budget_counts_any_124_as_timeout` | 容差这一行的两个方向各有一条用例守着，改任一方向都会红 |
+| R4 | 去掉 bool 拒绝 | **恰好 1 项红**：`test_bool_is_rejected_even_though_it_is_an_int_subclass` | 其余 31 项绿 —— `isinstance(True, int)` 这个坑只有专门盯着它的用例能抓 |
+
+还原后 `sha256` 一致、模块 32 项全绿。同一轮里 `test_sandbox_read_truncation`（11 项）
+与 `test_sandbox_ownership`（25 项）全绿：这一刀没有碰 10.10 的读侧判据，两处提示
+（截断 / 超时）在同一份输出上各留各的标记（`test_truncation_and_timeout_both_survive`）。
+
+#### 10.11.6 真机复验（`.tmp/zz_1011_real.py`，接 warm 容器 `erp-sandbox-warm-63ad44678743`，**不新建、不停、不删任何容器**）
+
+| 项 | 结果 |
+|---|---|
+| `sleep 5` + `timeout=1` | `exit=124`，墙上时钟 **1.12s**（不是 5s），含 `[已超时]`，`NEVER` 没打印 → 命令确实没跑完 |
+| 后台进程是否真被杀 | `sleep 40 & wait` + `timeout=1` 之后 `pgrep -af "sleep 40"` **为空** → 不是宿主放弃等待 |
+| 命令自己返回 124 | `timeout 1 sleep 3` + 预算 30s：`exit=124`、1.11s、**不含** `[已超时]` → 不误报 |
+| 超时后容器是否可用 | `echo alive` → `exit=0`，输出 `alive` |
+| `timeout=0` | `ValueError`（文案原文见 10.11.4），命令未下发 |
+
+#### 10.11.7 明确不做
+
+- 不追 `setsid` / 双重 fork 逃逸出去的孙进程：`timeout` 只覆盖它自己起的那个进程组，
+  要覆盖需要 cgroup 级治理（与"沙箱资源治理"同一条线，不是这一刀）。
+- 不做"宿主侧超时轮询 + 断流"作为第二道：它做不到杀进程，只会造出"看起来超时了其实还在跑"
+  的假象（10.11.1 推论 1）。
+- 不改超时默认值口径：仍是 `DEFAULT_EXECUTE_TIMEOUT`（120s，见 `docs/DEV_SETUP.md`）。
+
+### 10.12 测试侧假红清理（附带，不属于安全面）
+
+这一节记的是"跑分环境把 6 条无关用例染红"的根因与修法。它不改业务代码，
+但**改了口径**：`Ran` 这个数字以后可以当作用例数用。
+
+#### 10.12.1 根因一：一次环境复原失败，把整个 `os.environ` 清空
+
+本机宿主注入了 `ACC_PRODUCT_CONFIG_V3`（长度超过 32767 字符，Windows 单变量上限）。
+`unittest.mock.patch.dict(os.environ, ...)` 的复原实现是 `os.environ.clear()` +
+`update(原件)`；`update` 撞到超长变量抛
+
+```
+ValueError: the environment variable is longer than 32767 characters
+```
+
+而那一刻 `os.environ` **已经被 clear 过了** —— PATH 一起没了。后果不是那一条用例红：
+
+| 现象 | 链条 |
+|---|---|
+| `test_jev_router` 红 | 抛出点本身（原就被记为"已知环境失败"） |
+| `test_memory_integration::test_env_defaults_are_loaded` 红 | 同一个 `patch.dict` 复原，同一个异常 |
+| `test_skill_command_quoting` 的 **4 条**真 shell 用例红 | PATH 没了 → `shutil.which("sh")` 返回 None → `[None, "-c", cmd]` 进 subprocess → `TypeError: expected str... not NoneType`。单跑该模块 22 项全过，坐实是污染而非回归 |
+| `TestRealContainerE2E`（4 条真容器对照）**被静默跳过** | `shutil.which("docker")` 同样返回 None → 类级 `setUpClass` 走 `skipTest`，summary 里只有一行 skipped |
+
+最后一行是最阴的：**它不会红，它只是消失**。
+
+#### 10.12.2 根因二：`symlink_to` 会静默不生效
+
+受限文件系统/沙箱里 `Path.symlink_to()` 可能**不抛异常、也不建文件**。两条"根内链接指向根外必须拒"
+的用例原来只在"抛 OSError"时走 junction 后备或 skip，于是它们拿着一个不存在的靶子断言"守卫应该拒绝"，
+红了以后看起来像守卫漏了 —— 而其实**是环境没给它一个指向根外的链接**。
+
+#### 10.12.3 修法
+
+| 位置 | 改动 | 为什么放在这里 |
+|---|---|---|
+| `src/test/__init__.py` | 包导入期剔除值超过 32767 字符的环境变量（**只改本进程副本**，进程退出即无痕），并往 stderr 打一行"剔除了哪个" | 必须在**任何**测试模块 import 之前发生，否则就是"某个模块先跑完、另一个模块被动受害"；不静默是因为"环境被改了"这件事要留证据 |
+| `test_download_traversal.py` / `test_archive_defense.py` | `symlink_to` 之后复核 `is_symlink()`；没建成则走 `mklink /J` 目录联接，再不行才 skip | `resolve()` 会同样穿过 junction，判据不变；这样"没靶子"和"守卫漏了"不再混成同一个红 |
+
+清理本身也有测试：`test_env_sanitizer.py`（**10 项**），其中
+`test_env_restore_path_no_longer_raises` 直接复现根因那两步（`clear()` + `update(原件)`），
+`test_no_oversized_variable_survives_in_environ` 扫全环境而不是只看已知名字。
+
+#### 10.12.4 数字对平（579 / 586 / 590 / 632 各是什么）
+
+之前 `AUTH_DESIGN` 写 590、而跑出来是 586，差的 4 条不是漏回填，是**统计口径**：
+
+| 数字 | 含义 |
+|---|---|
+| **579** | 10.10 之前（P6 完成时）的用例数 |
+| **590** | 10.10 之后（579 + 11）。这是**加载器发现**的用例数 |
+| **586** | 当时 `Ran` 打印的值。`TestRealContainerE2E` 的 4 条被类级 `setUpClass` 一次 `skipTest` 折成 1 条，所以 `Ran` 比用例数少 4 |
+| **632** | 现在：590 + 32（10.11）+ 10（环境清理自身）。环境修好后那 4 条真容器对照**真的跑起来**（不再折叠），`Ran` 与用例数重新对齐 |
+
+最终实测：`Ran 632 tests … OK`，**0 skip 0 红**。两条链接用例在本机是靠 `mklink /J`
+目录联接真正跑起来的（`resolve()` 同样会穿过 junction，判据不变），
+所以它们不再是"永远 skip 的摆设"，也不再是"没靶子却断言"的假红。
 
 
 
