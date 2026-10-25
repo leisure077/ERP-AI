@@ -12,8 +12,10 @@
 
 1. **传进去的必须是档案内容**（能被 `json.loads` 还原），不是路径；同一批 kwargs 里
    那六层防护也一并钉住 —— seccomp 修好了但 `read_only` 被删同样等于没加固。
-2. **加固失败不再是静默降级**：默认抛 `SandboxHardeningError`，
-   只有显式设置 `SANDBOX_ALLOW_BASIC_FALLBACK` 才允许建无防护容器，而且必须记 ERROR。
+2. **加固失败是一次可见的失败，且没有降级出口**：抛 `SandboxHardeningError`，
+   不建第二台容器。曾经存在过一个 `SANDBOX_ALLOW_BASIC_FALLBACK=1` 开关，
+   现已整体删除（含读它的 helper 和 except 里的 basic 分支）——
+   安全沙箱不该留全局后门，需要更弱的容器只能在调用点显式构造 `SandboxConfig`。
 
 全部离线：用假 docker client 捕获 `containers.run` 的 kwargs，
 不创建、不停、不删任何真实容器（本机常驻着别人的在制工作）。
@@ -21,6 +23,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import tempfile
@@ -227,7 +230,7 @@ class TestBuiltinProfileArtifact(unittest.TestCase):
 
 
 class TestNoSilentFallback(unittest.TestCase):
-    """S6-②：加固失败必须是一次可见的失败。"""
+    """S6-②：加固失败必须是一次可见的失败，而且没有降级出口。"""
 
     def test_raises_and_does_not_build_unhardened_container(self):
         calls = []
@@ -240,31 +243,55 @@ class TestNoSilentFallback(unittest.TestCase):
         with self.subTest(rule="客户端被关闭，不泄漏连接"):
             self.assertTrue(client.closed)
 
-    def test_switch_helper_defaults_off(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(ss._basic_fallback_allowed())
-        for truthy in ("1", "true", "YES", " True "):
-            with self.subTest(value=truthy):
-                with mock.patch.dict(os.environ, {"SANDBOX_ALLOW_BASIC_FALLBACK": truthy}):
-                    self.assertTrue(ss._basic_fallback_allowed())
-        for falsy in ("", "0", "no", "off"):
-            with self.subTest(value=falsy):
-                with mock.patch.dict(os.environ, {"SANDBOX_ALLOW_BASIC_FALLBACK": falsy}):
-                    self.assertFalse(ss._basic_fallback_allowed())
+    def test_switch_is_gone_and_env_var_cannot_reopen_it(self):
+        """降级后门整体拆除：`SANDBOX_ALLOW_BASIC_FALLBACK` 不再被任何代码读取。
 
-    def test_explicit_switch_creates_container_but_logs_error(self):
-        calls = []
-        client = _FakeClient(calls, fail_on_hardened=True)
-        logger = mock.Mock()
-        with mock.patch.dict(os.environ, {"SANDBOX_ALLOW_BASIC_FALLBACK": "1"}):
-            result, _, _ = _create(client, SandboxConfig(name="zz-offline-probe"), logger=logger)
-        self.assertIsNotNone(result)
-        self.assertEqual(len(calls), 2, "显式开关下才允许第二次创建")
-        self.assertNotIn("security_opt", calls[1],
-                         "第二次必须是无防护那次的形状，否则这条根本没测到降级分支")
-        self.assertTrue(logger.error.called, "降级只能记 ERROR，不能记 warning 蒙混")
-        messages = " ".join(str(a) for a in logger.error.call_args_list)
-        self.assertIn("UNHARDENED", messages)
+        这条取代原先的 `test_switch_helper_defaults_off` 与
+        `test_explicit_switch_creates_container_but_logs_error`。那两个用例是在
+        **给开关画形状**（默认关 / 设成 1 就放行并记 UNHARDENED），开关本身被删之后
+        它们继续存在就等于用测试代码给后门续签 —— 用户口径：删了变红说明测试写错了，
+        改测试。现在的期望反过来了：**设成任何 truthy 值也必须硬失败**。
+        """
+        self.assertFalse(
+            hasattr(ss, "_basic_fallback_allowed"),
+            "读开关的 helper 又回来了 —— 全局开关让'裸奔'变成运维可随手拨动的状态",
+        )
+        for value in ("1", "true", "YES", " True "):
+            calls = []
+            logger = mock.Mock()
+            with self.subTest(value=value):
+                with mock.patch.dict(os.environ, {"SANDBOX_ALLOW_BASIC_FALLBACK": value}):
+                    with self.assertRaises(SandboxHardeningError) as ctx:
+                        _create(_FakeClient(calls, fail_on_hardened=True),
+                                SandboxConfig(name="zz-offline-probe"), logger=logger)
+                self.assertEqual(
+                    len(calls), 1,
+                    "出现第二次 run = 降级分支还活着，只是不再看开关",
+                )
+                self.assertFalse(
+                    logger.error.called,
+                    "不存在'降级并记 ERROR'这条路径了：失败就是失败，不是一台可用的容器",
+                )
+                with self.subTest(rule="原始 Docker 报错仍然带得出来"):
+                    self.assertIn("Decoding seccomp profile failed", str(ctx.exception))
+
+    def test_create_secure_sandbox_has_one_creation_call_site(self):
+        """结构性守卫：函数体里只有一处 `containers.run`，且不读环境变量。
+
+        行为用例能证明"当前这次没降级"，证明不了"没有第二条分支"。旧代码那次的形状
+        就是 try 里建加固容器、except 里再建一台 basic —— 两处调用点。把这条钉成
+        结构约束，将来想加回降级分支必须先改这条测试，改测试就是一次显式的决定。
+        """
+        src = inspect.getsource(ss.create_secure_sandbox)
+        self.assertEqual(
+            src.count("client.containers.run("), 1,
+            "多出来的那处 run 只会出现在'失败后再建一台没防护的'分支里",
+        )
+        self.assertNotIn(
+            "os.environ", src,
+            "函数体内不再读环境变量（注意不是搜 'environ'：那个注入容器的 environment 字典是另一回事）",
+        )
+        self.assertNotIn("getenv", src)
 
 
 if __name__ == "__main__":

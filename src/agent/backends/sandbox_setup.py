@@ -12,7 +12,6 @@ Harness 核心思想：
 沙箱由 SandboxManager 统一管理，不直接暴露给 Agent。
 """
 import json
-import os
 import docker
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -39,8 +38,16 @@ class SandboxHardeningError(RuntimeError):
     看不出区别，于是"代码在沙箱里执行"这句话在整个预热池上都不成立。
 
     现在加固失败必须是**一次可见的失败**，而不是一次无声的降级。
-    只有显式设置 `SANDBOX_ALLOW_BASIC_FALLBACK=1` 才允许降级，
-    也就是说"没防护"必须是一个有意做出的决定。
+
+    **没有降级开关。** 曾经存在过 `SANDBOX_ALLOW_BASIC_FALLBACK=1`，它把"裸奔"变成
+    了一个运维可以随手拨动的全局状态：一旦拨上去，这台机器上所有后续容器都无防护，
+    而调用方、日志、异常全都照常返回"沙箱已就绪"。安全沙箱不该有这种出口，所以那条
+    分支连同读环境变量的 helper 一起删掉了（`docs/AUTH_DESIGN.md` 10.9）。
+
+    确实需要一台防护更弱的容器时，唯一路径是**调用方自己构造 `SandboxConfig`**
+    （`use_seccomp=False` / `read_only=False` / `drop_all_caps=False`）：它出现在调用点
+    的代码里，可检索、可评审、可按用例钉住（见 `test_use_seccomp_false_is_an_explicit_choice`），
+    和"全局环境变量默默改变所有容器的形状"是两类东西。
     """
 
 
@@ -118,16 +125,6 @@ def _load_seccomp_profile(config: SandboxConfig) -> str | None:
     return raw
 
 
-def _basic_fallback_allowed() -> bool:
-    """是否允许降级到无防护容器。
-
-    **调用时**读环境变量而不是 import 时取值的理由与 P5 那条"按值 import 的根 patch 不到"
-    是同一个（`docs/AUTH_DESIGN.md` 9.7.3）：这个开关既要能被运维在运行期显式打开，
-    也要能被测试钉住。
-    """
-    return os.environ.get("SANDBOX_ALLOW_BASIC_FALLBACK", "").strip().lower() in {"1", "true", "yes"}
-
-
 def _discard_partially_created(client, name: str) -> None:
     """清掉本次创建但没起来的**同名**容器。
 
@@ -169,7 +166,8 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
 
     Raises:
         SandboxHardeningError: 任一安全参数无法落地（seccomp 档案缺失/非法、
-            容器创建失败）。默认**不会**退回到无防护容器 —— 见该异常的文档。
+            容器创建失败）。**不存在退回路径** —— 以前那个读环境变量的降级分支已删除，
+            见该异常的文档。
     """
     if config is None:
         config = SandboxConfig()
@@ -258,33 +256,17 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
         # 这是本函数既有行为，不是本轮新增的删除面 —— 见 10.6 的披露。
         _discard_partially_created(client, config.name)
 
-        if not _basic_fallback_allowed():
-            client.close()
-            raise SandboxHardeningError(
-                f"加固沙箱创建失败：{e}. 已拒绝回退到无防护容器 —— "
-                f"read-only / cap_drop / seccomp / tmpfs 配额 / 资源上限只要有一项没落地，"
-                f"『代码跑在沙箱里』就不能再当成风险隔离来引用"
-                f"（实测 uid 0 且 / 可写的容器见 docs/AUTH_DESIGN.md 10.1.6）。"
-                f"确需降级请显式设置环境变量 SANDBOX_ALLOW_BASIC_FALLBACK=1。"
-            ) from e
-
-        # 只有在调用方显式开关打开时才允许降级，且必须是 ERROR 而不是 warning。
-        sandbox_logger.error(
-            f"Secure sandbox creation failed ({e}); "
-            f"SANDBOX_ALLOW_BASIC_FALLBACK is set -> creating UNHARDENED container"
-        )
-        container = client.containers.run(
-            image=config.image,
-            name=config.name,
-            command="sleep infinity",
-            detach=True,
-            working_dir=config.work_dir,
-            environment=environment,
-        )
-        sandbox_logger.error(
-            f"Basic sandbox created (explicit fallback, NO hardening): "
-            f"{config.name} ({container.id[:12]})"
-        )
+        client.close()
+        # 这里**只有这一条出口**：曾经跟着一个读 `SANDBOX_ALLOW_BASIC_FALLBACK` 的
+        # 降级分支，那等于给整套加固留了一个全局后门（拨上之后每台后续容器都无防护，
+        # 而调用方拿到的仍是"沙箱已就绪"）。删掉它的理由见 `SandboxHardeningError`。
+        raise SandboxHardeningError(
+            f"加固沙箱创建失败：{e}. 已拒绝回退到无防护容器 —— "
+            f"read-only / cap_drop / seccomp / tmpfs 配额 / 资源上限只要有一项没落地，"
+            f"『代码跑在沙箱里』就不能再当成风险隔离来引用"
+            f"（实测 uid 0 且 / 可写的容器见 docs/AUTH_DESIGN.md 10.1.6）。"
+            f"需要更弱的容器请在调用点显式构造 SandboxConfig，不要指望全局开关。"
+        ) from e
 
     client.close()
 

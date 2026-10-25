@@ -236,14 +236,18 @@ NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack -H 127.0.0.1
    `docs/AUTH_DESIGN.md` 9.7.3 第 4 条）；另外身份段本身也要过单段净化，含 `/`、`\`、`..`
    的 id 会直接被拒（返回 `None`），调用方必须当"拒绝"处理，不许回退到整根。
 
-8. **沙箱加固与降级开关（`SANDBOX_ALLOW_BASIC_FALLBACK`）**：`create_secure_sandbox()` 建的容器
+8. **沙箱加固（没有降级开关）**：`create_secure_sandbox()` 建的容器
    默认带只读根 + `cap_drop=ALL` + seccomp 白名单（`src/agent/backends/seccomp.json`）+ 三个 tmpfs
    + 内存/CPU/pids 上限。**P6 之前这些一条都没落地**：seccomp 被当成文件路径传给 Docker，`start`
    返回 500，旧代码静默回退成无防护容器（实测见 `docs/AUTH_DESIGN.md` 10.1.6）。现在两件事都改了：
    `security_opt` 传**档案内容**，档案缺失/非法 JSON/缺 `defaultAction` 会在**调 Docker 之前**抛
    `SandboxHardeningError`；建容器失败也**不再静默降级**，而是把原始 Docker 报错带进异常抛出。
-   确实需要一台无防护容器时（例如排查 seccomp 白名单撞车），显式设
-   `SANDBOX_ALLOW_BASIC_FALLBACK=1`（值接受 `1/true/yes`，**调用时**读取），此时日志是 ERROR 且含
-   `UNHARDENED`。注意两点：仓库里那份档案必须含 `arch_prctl` 与 `ioctl`，缺任何一个 glibc 进程
+   **曾经的 `SANDBOX_ALLOW_BASIC_FALLBACK` 环境变量已整体删除**（连读它的 helper 和 except 里那台
+   basic 容器一起，见 `docs/AUTH_DESIGN.md` 10.9）：安全沙箱不该留一个"拨上去之后全机容器都无防护、
+   而调用方仍拿到'沙箱已就绪'"的全局后门。确实需要防护更弱的容器（例如排查 seccomp 白名单撞车），
+   唯一路径是在**调用点显式构造** `SandboxConfig(use_seccomp=False / read_only=False /
+   drop_all_caps=False)` —— 它写在代码里，可检索、可评审；这条决定有结构性用例盯着
+   （`create_secure_sandbox` 只有一处 `containers.run`、函数体不读 `os.environ`）。
+   另注意两点：仓库里那份档案必须含 `arch_prctl` 与 `ioctl`，缺任何一个 glibc 进程
    都会 `Cannot allocate TLS block` 而起不来（10.8.3 第 4 条）；`/skills` 是 tmpfs，容器重启即空，
    技能靠 `SkillsSyncMiddleware` 每次重铺，不要期望它持久。

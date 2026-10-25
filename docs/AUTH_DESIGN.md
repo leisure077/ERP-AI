@@ -1602,11 +1602,82 @@ P5 之后代码里已无一处引用该路径、`web_main.py` 的 `mkdir` 也已
   并把原始 Docker 报错一起带出来。确需降级必须显式设 `SANDBOX_ALLOW_BASIC_FALLBACK=1`
   （**调用时**读取而不是 import 时取值，所以运维能在运行期打开、测试也能钉住），
   且日志是 ERROR 并含 `UNHARDENED`。取舍是：档案再次损坏时表现为"起不来"而不是"裸奔"。
+  **【本条已被 10.9 推翻】**那个环境变量当天就被判定为后门并整体删除：它确实是"有意的决定"，
+  但决定的粒度错了 —— 拨一次就改变这台机器上**所有后续容器**的形状，而调用方拿到的
+  仍然是"沙箱已就绪"。现在的口径是"要更弱的容器只能在调用点构造 `SandboxConfig`"。
+  这条记录保留原样，是为了留下"加开关"这个想法确实被认真考虑过又被否决的轨迹。
 - **`/skills` 是 tmpfs**：容器重启即空，技能靠 `SkillsSyncMiddleware` 重铺；
   任何"往 `/skills` 塞东西并期望它持久"的想法都不成立。
 - seccomp 白名单现在是 343 项，**按"跑通 21 项功能断言"倒推得来**，不是按最小权限正推。
   将来容器里换运行时（node、git-lfs 之类）大概率再撞白名单，处理路径应该照本轮：
   先二分确认是档案内容问题，补名字，并**给补进去的名字配一条结构性离线用例**。
+
+### 10.9 收口第二轮（2026-10-25）：容器大扫除 + 降级开关整体删除
+
+用户给的顺序是"先做运维再改代码"，四项：容器大扫除、拔掉降级后门、修 `read_file` 静默截断、
+补 `exec_run` 的 timeout。前两项在本节，后两项在 10.10 / 10.11。
+
+#### 10.9.1 容器大扫除（纯运维，不进 diff）
+
+P6 落盘实测与反向对照期间留下的 **7 台 `zz-p6-*` 探针容器按用户明确授权 `docker rm` 删除**
+（这是"只 stop 不 rm"规矩的一次点名例外：对象是探针容器，用户原话"直接 docker rm 掉那 7 台探针容器"）。
+复核结果：`docker ps -a` 里已无任何 `zz-` 前缀容器，本项目侧只剩
+`erp-sandbox-warm-63ad44678743` / `-fad3abc4d75d` / `-fd77884432c5` 与 `erp-mongodb`；
+其余是别的项目（mianshiya / dify / smart-cs / ai-commerce）的在制容器，一台没碰。
+
+**顺带把 10.8.6 第一条测实了**：那 3 台 warm 容器**至今仍是一条防护都没有**（`docker inspect` 逐台读
+`HostConfig`：`ReadonlyRootfs=false`、`CapDrop`/`SecurityOpt`/`PidsLimit` 无、`Memory=0`、`NanoCpus=0`、
+`net=bridge`），创建时间 2026-10-24T02:55~05:12，都早于修复。"只保留必要的 warm 容器"这条指令
+让这 3 台活了下来，所以 **10.8.6 那句"容器里执行所以风险有限"到现在仍然不成立** ——
+它要靠下次认领时自然老化（`_restore_from_mongodb` 只在容器健康时复用）或被人为回收才会消失。
+本轮没有回收它们：删除属于不可逆动作，且 `_persist_to_mongodb` 的 user→container 映射是否还引用着
+这三台，我没有逐一核对。
+
+#### 10.9.2 为什么把 `SANDBOX_ALLOW_BASIC_FALLBACK` 删掉而不是留着
+
+10.8.6 把它当成"降级从此是一个有意做出的决定"，取舍写的是"档案再次损坏时表现为起不来而不是裸奔"。
+这个说法站不住：它把决定的**粒度**搞错了。开关是进程级的、调用时读取的，
+所以它不是"这一次允许降级"，而是"从今天起这台机器上每一台新容器都无防护"，
+而调用方、日志、返回值全都照常显示"沙箱已就绪" —— 和它要取代的那次静默降级只差一个人拨动环境变量。
+安全沙箱的"要不要弱防护"应该是**调用点的代码事实**（`SandboxConfig(use_seccomp=False)` 可检索、可评审、
+可按用例钉住），不是运行期全局状态。所以按用户口径直接删干净：环境变量、
+`_basic_fallback_allowed()`、`except` 分支里那台 basic 容器和它的两条 ERROR 日志一起走，
+失败只有 `SandboxHardeningError` 这一条出口。
+
+**"删了之后有测试变红说明测试写错了"** —— 红的是 `TestNoSilentFallback` 里那两条
+（`test_switch_helper_defaults_off` / `test_explicit_switch_creates_container_but_logs_error`）。
+它们的断言形状是"默认关 / 设成 1 就放行并记 `UNHARDENED`"，也就是**在给后门画规格**；
+留着它们等于用测试代码给后门续签。改法是期望反过来，两条合一条：
+
+- `test_switch_is_gone_and_env_var_cannot_reopen_it`：`_basic_fallback_allowed` 属性不存在；
+  `SANDBOX_ALLOW_BASIC_FALLBACK` 取 `1/true/YES/" True "` 四个值时**仍抛异常**、
+  假 client 只被调用 1 次（第 2 次就是降级分支还活着）、`logger.error` 一次没调
+  （不存在"降级并记 ERROR"这条路径），且原始 Docker 报错仍在异常里。
+- `test_create_secure_sandbox_has_one_creation_call_site`（结构性）：
+  `inspect.getsource(create_secure_sandbox)` 里 `client.containers.run(` **恰好一处**、
+  函数体不含 `os.environ` / `getenv`。行为用例只能证明"这次没降级"，
+  证明不了"没有第二条分支"；旧代码的形状就正是 try 建加固 + except 建 basic 两处调用点。
+
+结构性那条一开始写成 `assertNotIn("environ", src)` 就红了 —— 函数里那个注入容器的
+`environment` 字典（`PIP_TARGET` / `PYTHONPATH`）名字里就带 `environ`。断言收窄到
+`os.environ` / `getenv` 才对：**这条红是测试写错，不是代码写错**，记下来是因为同一个坑
+（"关键词太宽，命中了无关的好东西"）在 P5 的 C1 那轮也踩过一次。
+
+其余核对过、不需要改的：`create_secure_sandbox` 的另两个调用点
+（`sandbox_manager._create_warm_container` / `_create_for_user`）—— 前者在预热循环里
+`except Exception` 记 ERROR 后继续（结果只是池子少一台，不会产出无防护容器），
+后者直接把异常抛给请求方；`SandboxHardeningError` 在 `src/` 里没有其他 catch 点。
+`.tmp/zz_p6_reverse_controls.py` 里那句 `text.replace("        if not _basic_fallback_allowed():", ...)`
+是已完成的一次性反向对照脚本，不再对当前源码生效，留在 `.tmp/` 不动。
+
+#### 10.9.3 新代价
+
+- **起不来就是起不来**：档案再次损坏（例如有人改了 `seccomp.json` 的 JSON 结构）时，
+  预热池 refill 会在日志里连续打 ERROR 且池子为空，请求路径则是直接失败。
+  排查手段只剩在调用点临时构造 `SandboxConfig(use_seccomp=False)`，改完要记得改回来。
+- **旧的 3 台无防护 warm 容器不会被这次修改影响**：修复只管新建，见 10.9.1。
+- 测试净变化：`test_sandbox_hardening` 由 12 条变 12 条（删 2 加 2，其中合并的那条含 4 个 subTest）。
+  实际计数以 10.11 后的全量数字为准。
 
 
 
