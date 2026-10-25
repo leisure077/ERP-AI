@@ -1679,6 +1679,91 @@ P6 落盘实测与反向对照期间留下的 **7 台 `zz-p6-*` 探针容器按�
 - 测试净变化：`test_sandbox_hardening` 由 12 条变 12 条（删 2 加 2，其中合并的那条含 4 个 subTest）。
   实际计数以 10.11 后的全量数字为准。
 
+### 10.10 收口第四项（2026-10-25）：`read_file` 文本截断不再静默
+
+用户口径："修 read_file 静默截断：给个明确的截断提示，防坑。"
+
+#### 10.10.1 这条为什么算坑，而不只是"少读了一点"
+
+`cat` 一个超限文件时 **exit_code 仍然是 0**：`execute()` 把输出砍在
+`EXECUTE_OUTPUT_CAP_CHARS`（原为函数内字面量 `100_000`）并置 `ExecuteResponse.truncated`，
+但 `read_file` 从来不检查这个标志，只把文本往上抛。于是"命令成功"和"读到全文"被混成一件事，
+两个后果按严重性排：
+
+1. **`edit_file` 是读-改-写**：`content = read_file(path)` → `write_file(path, content)` 整文件覆盖。
+   超限读取的内容一旦被写回，文件其余部分就**静默销毁**了。而旧代码里唯一的判据
+   `old_text not in content` 拦不住这种情形 —— 要替换的片段正好落在保留的那一段里时才会真丢数据，
+   命中反而意味着通得过。这是 P2 留的遗留项（`read_file_bytes` 的 docstring 里点名过），
+   本轮按用户给的顺序收掉。
+2. 调用方（经常是模型）拿半份内容继续判断，且 `[output truncated]` 这条裸标记不含路径、
+   不含砍点、不含补救办法，多文件混读时无法归属。
+
+#### 10.10.2 改了什么
+
+- `EXECUTE_OUTPUT_CAP_CHARS` / `EXECUTE_TRUNCATION_MARKER` 从 `execute()` 的函数体提到模块级。
+  提到模块级不是为了好看：提示文案要**如实报出砍点**，两处各写一份字面量时，
+  改了上限而文案没跟上，提示就变成谎话（用例 `test_notice_quotes_the_cap_that_actually_cut_the_text`
+  专门盯这个，见 10.10.3 的 R3）。
+- 新增内部 `_read_text(path) -> (文本, 是否截断)`：把**标志**留给代码判断用，
+  把**警告**留给 `read_file` 拼给调用方。两者混在一个返回值里迟早有人把警告写进文件。
+- `read_file` / `cat`：超限时在文末追加 `[截断警告]` 段，写明"这只是前 N 个字符"、
+  裸标记和它是同一次截断、要全文走 `read_file_bytes` / `download_files`、
+  要分段用 `sed -n`、**别当全文写回**；同时打一条 WARNING 日志（读的人可能是模型，
+  日志才是排查时的第一手）。裸标记保留，不破坏既有调用方。
+- `edit_file`：读到截断就 `IOError` 拒绝写回，并在消息里给出替代路径。
+  拒绝之外必须给出路，否则调用方的合理反应只是换个方式重试同一个坑。
+
+#### 10.10.3 测试与反向对照
+
+新模块 `src/test/test_sandbox_read_truncation.py`，11 项。假只假到 `container.exec_run`
+那一层，`execute()` 的砍点、`truncated` 标志、`read_file` 的检查、`edit_file` 的守卫
+全部跑仓库实现 —— 把 `execute()` 整个换成"返回定长字符串的假沙箱"也能让断言通过，
+但那就没人验证上限在不在、标志有没有传到读侧（P4 那条"合成 spec 吞掉接线在不在"同一个坑）。
+覆盖：未超限返回精确原文且不报警；超限的六项断言（保留段开头、裸标记、中文警告、带路径、
+带补救、警告位置在正文之后）；边界三态 `cap-1 / cap / cap+1`；提示里的数字与实际砍点同源；
+**中文按字符不按字节**（15 万字节 / 5 万字的中文不报警，10 万零 1 个汉字报警且文案口径是"个字符"）；
+WARNING 日志；`cat` 继承；`edit_file` 拒绝且**一条写回命令都不发**（用发出去的命令数断言，
+光看异常说明不了守卫有没有挡住 `write_file`）；正常编辑仍是 `cat + mkdir + echo` 三条；
+非零退出仍是 `FileNotFoundError` 不是 `IOError`；以及把"守卫为什么必要"的前提单独钉一条
+（`test_truncated_read_would_destroy_the_tail`：超限读取里 `old_text` 命中、尾部确实没读到）。
+
+反向对照三次，都落盘改源码再还原（`.tmp/zz_item3_cos.bak`），对象是
+`src/agent/backends/custom_opensandbox.py`：
+
+| 轮次 | 拆掉的防线 | 红的用例 | 归属与观察 |
+| --- | --- | --- | --- |
+| R1 | `read_file` 摘掉提示与日志（回到旧行为） | 11 项里 **7 项红**（按 subTest 展开是 10 条红项：8 failures + 2 errors，其中"抠提示里的数字"那条是 `AttributeError`）| 仍绿的 4 项是未超限路径、非零退出形状、两条 `edit_file` 守卫用例（守卫读的是 `_read_text`，不吃这次摘除）—— 红全部落在"提示可见性"一处，归属干净。**另外 `test_sandbox_ownership` 25 项全绿**：P2 那套完全看不出这个回归，只有新模块能看见 |
+| R2 | `edit_file` 回到 `read_file` 写法（守卫摘掉） | 恰好 1 红：`test_refuses_and_emits_no_write_command` | 前提那条（`_would_destroy_the_tail`）**仍绿**，这正是它独立存在的意义：它是证据，不是守卫的复读 |
+| R3 | 砍点常量改成 50_000，提示文案仍写死 `100,000` | 恰好 1 红：`test_notice_quotes_the_cap_that_actually_cut_the_text` | 其余 10 项全绿 —— 它们都引用常量，所以只有"文案与实现同源"这条能抓到谎话 |
+
+真机复验（`.tmp/zz_item3_real_read.py`，接现有 warm 容器 `erp-sandbox-warm-63ad44678743`，
+只在它的 `/tmp` 里生成一个 192,000 字节探针文件，跑完 `rm` 掉；**不新建、不停、不删任何容器**）：
+
+- 容器内 `wc -c` = 192000；`read_file` 返回 **100391** 字符 = 保留 **100000** + 裸标记 + 警告段；
+  警告报的数字 = `100,000`；警告出现在正文之后；日志打了 WARNING。
+- 对照组 `read_file_bytes`（tar 流）= **192000 字节，全文**。这条是"要全文该走哪"的实证。
+- `edit_file` 按预期抛 `IOError`，随后 `wc -c` 仍是 192000 —— 守卫在真实链路上确实没写回。
+
+离线全量：579 → **590**（+11）。
+
+#### 10.10.4 顺带发现与本轮明确没做
+
+- **新发现（真缺陷，未修）**：`write_file` 把内容 base64 后**整段塞进 `bash -c` 的那一个参数**，
+  受 Linux `MAX_ARG_STRLEN`（每参数 131072 字节）约束。二分实测（`.tmp/zz_item3_argv_limit.py`）：
+  能写成功的最大原文 **98,259 字节**，对应命令行 ≈ 131,012 字符；再大就
+  `exec /usr/bin/bash: argument list too long`。它是**响亮失败**（抛 `IOError`），
+  不像本轮修掉的那条那么阴，但形状和 P2 那个"73KB 图表读不出来"是一对 ——
+  写侧也有一条隐形尺寸墙。正解是写侧也改走 `put_archive`（tar 流，与 `read_file_bytes` 对称），
+  属另一轮，本轮没动。
+- `glob` / `grep` 的 `head -200` / `head -100` 同样是静默截断（结果集不全却不报警），
+  本轮只按用户点名的 `read_file` 收口，没扩大范围。
+- `execute()` 的上限单位仍是**字符**（`errors="replace"` 之后的 str 长度），
+  中文文件"10 万字符"可能是 30 万字节。这条由 `test_cap_counts_characters_not_bytes` 钉住，
+  改成字节口径时那条用例会要求连文案一起改。
+- `read_file` 没有换成 tar 流：换成 `read_file_bytes` + 解码能彻底消掉上限，
+  但那会把"给模型看的文本读取"变成无界内容灌进上下文，属另一个决定（分页/截断策略），
+  不在"给个明确的截断提示"这条口径里。
+
 
 
 

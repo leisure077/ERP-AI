@@ -20,6 +20,46 @@ from ..log_utils import sandbox_logger
 from ..config import SANDBOX_WORK_DIR
 
 
+# ============================================================
+# execute 输出上限（一条链路两个消费端，所以放在模块级）
+# ============================================================
+
+#: `execute()` 返回文本的字符上限。**注意单位是字符而不是字节**：中文、替换符
+#: （`errors="replace"` 之后的 U+FFFD）都按 1 计，所以"10 万字符"可能是 30 万字节。
+#:
+#: 做成模块常量的理由不是好看：`read_file` 的截断提示要**如实报出这个数字**，
+#: 测试也要引用同一个值。留在函数体里当字面量时，改上限不会有任何测试变红 ——
+#: 而提示文案里的数字就会变成谎话。
+EXECUTE_OUTPUT_CAP_CHARS = 100_000
+
+#: `execute()` 砍完输出后追加的裸标记。它只有"被砍了"这一个信息量，
+#: 没有路径、没有砍掉多少、没有补救办法，所以 `read_file` 会在它后面再补一条完整说明。
+EXECUTE_TRUNCATION_MARKER = "\n... [output truncated]"
+
+
+def _read_file_truncation_notice(path: str) -> str:
+    """`read_file` 读到截断内容时追加的显式提示（P2 遗留项，见 `docs/AUTH_DESIGN.md` 10.10）。
+
+    这段文字是给**调用方**看的，其中调用方经常是模型：它必须能仅凭这段就知道
+    "我手上的不是全文"、"缺了多少"、"该换哪条路"，而不是只看到一个 `[output truncated]`
+    然后继续基于残缺内容做判断（或者更糟 —— 把它当全文写回去）。
+    """
+    return (
+        "\n\n"
+        + "!" * 24
+        + f"\n[截断警告] 以上是 {path} 的前 {EXECUTE_OUTPUT_CAP_CHARS:,} 个字符，"
+        "文件剩余部分**没有读到**。上面那行 `[output truncated]` 是同一次截断的裸标记，"
+        "这条才是完整说明。\n"
+        "  - 要全文：用 read_file_bytes(path) 或 download_files([path])"
+        "（走 Docker tar 流，没有这个上限）。\n"
+        "  - 要分段看：execute(\"sed -n '1,200p' <path>\") 之类先定位再读，"
+        "或用 grep/glob 缩小范围。\n"
+        "  - 千万别把这段结果当全文写回：那会把文件其余部分静默销毁"
+        "（edit_file 已经按这条拒绝写回）。\n"
+        + "!" * 24
+    )
+
+
 class CustomOpenSandbox(BaseSandbox):
     """
     Docker 容器沙箱后端
@@ -141,11 +181,13 @@ class CustomOpenSandbox(BaseSandbox):
 
             output = "\n".join(output_parts) if output_parts else ""
 
-            # 截断过长输出
+            # 截断过长输出。这里只置 `truncated` 标志并留一条裸标记；
+            # "残缺内容不能当全文用"这个判断必须由**读侧**（read_file）来做，
+            # 因为砍掉的那部分对每个调用方的含义不一样：`cat` 意味着读到的是残缺文件，
+            # `find`/`grep` 意味着结果集不全，`ls` 意味着可能漏文件。
             truncated = False
-            max_bytes = 100_000
-            if len(output) > max_bytes:
-                output = output[:max_bytes] + "\n... [output truncated]"
+            if len(output) > EXECUTE_OUTPUT_CAP_CHARS:
+                output = output[:EXECUTE_OUTPUT_CAP_CHARS] + EXECUTE_TRUNCATION_MARKER
                 truncated = True
 
             return ExecuteResponse(
@@ -166,11 +208,35 @@ class CustomOpenSandbox(BaseSandbox):
     # ============================================================
 
     def read_file(self, path: str) -> str:
-        """读取沙箱内文件内容（文本）"""
+        """读取沙箱内文件内容（文本）。
+
+        超过 `EXECUTE_OUTPUT_CAP_CHARS` 时**不再静默返回残缺内容**：文末会追加一段
+        `[截断警告]`，写明"这只是前 N 个字符"、缺的是什么、以及该改走哪条路
+        （`read_file_bytes` / `sed -n`）。P2 时留的遗留项，收口记录见
+        `docs/AUTH_DESIGN.md` 10.10。
+
+        为什么必须显式：`cat` 被砍时 exit_code 仍然是 0，所以"命令成功"不等于"读到全文"。
+        调用方看不出差别，就会拿残缺内容继续判断 —— 更糟的是 `edit_file` 这类
+        读-改-写会把残缺内容写回去，那不是"读到截断"而是**销毁原文其余部分**。
+        """
+        text, truncated = self._read_text(path)
+        if not truncated:
+            return text
+        sandbox_logger.warning(
+            f"read_file truncated at {EXECUTE_OUTPUT_CAP_CHARS} chars: {path}"
+        )
+        return text + _read_file_truncation_notice(path)
+
+    def _read_text(self, path: str) -> tuple[str, bool]:
+        """`read_file` 的内部实现：返回 (文本, 是否被 execute 截断)。
+
+        单独拆出来是为了让 `edit_file` 能拿到**截断标志本身**而不是"带警告的文本" ——
+        警告给人看，标志给代码判断用。两者混在一个返回值里迟早有人把警告写进文件。
+        """
         resp = self.execute(f"cat {shlex.quote(path)}")
         if resp.exit_code != 0:
             raise FileNotFoundError(f"Cannot read file: {path} — {resp.output}")
-        return resp.output
+        return resp.output, resp.truncated
 
     def read_file_bytes(self, path: str) -> bytes:
         """读取沙箱内文件内容（二进制）。
@@ -188,9 +254,9 @@ class CustomOpenSandbox(BaseSandbox):
         `get_archive` 是 Docker 自己的 tar 流接口：没有 shell、没有 100_000 字符上限，
         和写侧的 `put_archive` 对称。
 
-        注：`read_file`（文本）仍走 `cat`，那条路的 100_000 字符截断是**静默**的
-        （`ExecuteResponse.truncated` 置位但这里没检查）—— 属本轮未扩大的范围，
-        已记在 docs/AUTH_DESIGN.md 的遗留项里。
+        注：`read_file`（文本）仍走 `cat`、仍有同一个字符上限，但**不再静默** ——
+        超限时文末会追加 `[截断警告]`（`EXECUTE_OUTPUT_CAP_CHARS`），`edit_file` 则会
+        直接拒绝写回被截断的读取。要"完整且无 shell"的内容仍然只有这条 tar 流。
         """
         if self._container is None:
             raise FileNotFoundError(f"沙箱未连接，无法读取: {path}")
@@ -250,8 +316,21 @@ class CustomOpenSandbox(BaseSandbox):
         return "YES" in resp.output
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> str:
-        """编辑文件：替换文本块"""
-        content = self.read_file(path)
+        """编辑文件：替换文本块。**读取被截断时拒绝写回**。
+
+        这条守卫是"读-改-写"这个形状本身的必需品，不是可选加固：`write_file` 是整文件
+        覆盖，所以只要读回来的内容是前 100_000 个字符，写回去就等于
+        **把文件其余部分静默销毁**，而且 `old_text not in content` 那个检查根本拦不住 ——
+        要替换的片段完全可能正好在前 100_000 个字符里，命中了才更危险。
+        """
+        content, truncated = self._read_text(path)
+        if truncated:
+            raise IOError(
+                f"拒绝编辑 {path}：读取被截断（只拿到前 "
+                f"{EXECUTE_OUTPUT_CAP_CHARS:,} 个字符），写回会销毁文件其余部分。"
+                f"请改用 read_file_bytes + write_file（tar 流，无此上限），"
+                f"或在容器内就地替换（sed / python）。"
+            )
         if old_text not in content:
             return f"Error: old_text not found in {path}"
         content = content.replace(old_text, new_text, 1)
@@ -306,7 +385,7 @@ class CustomOpenSandbox(BaseSandbox):
         return f"OK: {src} -> {dst}"
 
     def cat(self, path: str) -> str:
-        """读取文件内容（同 read_file）"""
+        """读取文件内容（同 `read_file`，含超限时的 `[截断警告]`）"""
         return self.read_file(path)
 
     def pwd(self) -> str:

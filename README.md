@@ -395,12 +395,13 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **579 项**（2026-10-25 实测，`python -m unittest discover -s src/test -t .`；
+全量发现式运行 **590 项**（2026-10-25 实测，`python -m unittest discover -s src/test -t .`；
 其中 P3 出站守卫新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22，
 P4 契约守卫新增 48 项：正向 28 + 进程内反向对照 20，
 P5 下载归属新增 43 项：`test_download_ownership` 36（含进程内反向对照 6）+ `test_download_traversal` +2 +
 `test_openapi_contract` +5（新档 `OWNER_PATH`），`test_sandbox_ownership` 25 项只改假设未增条数，
-P6 容器侧技能面与沙箱加固新增 24 项：`test_container_skill_surface` 12 + `test_sandbox_hardening` 12），
+P6 容器侧技能面与沙箱加固新增 24 项：`test_container_skill_surface` 12 + `test_sandbox_hardening` 12，
+P6 收口第三项 `read_file` 截断可见性新增 11 项：`test_sandbox_read_truncation`），
 另有记忆层 34 项需按模块运行、前端三条纯 TS 检查（`npm run check:citations` 17 项 /
 `npm run check:stream-error` 21 项 / `npm run check:history` 45 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：

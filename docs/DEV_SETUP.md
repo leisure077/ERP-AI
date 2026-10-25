@@ -137,7 +137,7 @@ python -m unittest src.test.test_sandbox_hardening        # 12  沙箱加固：s
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **579 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项；唯一 skip 是本机无建符号链接权限那条），
+发现式全量运行是 **590 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项、P6 收口第三项 `test_sandbox_read_truncation` 新增 11 项；唯一 skip 是本机无建符号链接权限那条），
 另有记忆层 34 项：
 
 ```bash
