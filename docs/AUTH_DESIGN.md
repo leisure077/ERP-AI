@@ -4,7 +4,7 @@
 `web_fetch` / `install_skill` SSRF、CORS。
 本稿只做取证与方案选择，所有数字来自本轮实测。
 **决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2 已实施（6.1）、P2.5 已实施（6.2）、
-**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**。
+**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**；**P5（下载归属 + 源码树隔离）已出稿在第 9 节，四项决策待确认，未实施**。
 文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
 `src/test/test_download_traversal.py` 里，文档只写结论与成因。
 
@@ -299,6 +299,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P2.5** | ✅ 已完成：身份分配策略收口 —— 废除"首访自动采纳无主会话"、旧数据一次性迁进 `local_archive` 归档桶 + 空侧栏显式认领按钮、`auth_sessions` 签发前回收过期行、前端 `page.tsx` 轮询改成"只在流结束时刷新 + 失败退避"。细节见 6.2 | 它改的是 P1 留下的**分配策略**，不是新的授权面；和 P2 混在一个提交里会让"沙箱归属"与"身份归属"两件事在回滚时拆不开 | 后端 3 源文件 + 3 测试文件；前端 8 文件（含新脚本 `check-history.mjs`） |
 | **P3** | ✅ 已完成：`net_guard.safe_get` 逐跳校验 + `install_skill` GitHub 四主机白名单 + 三层体积预算 + 类型白名单 + zip-slip（签名优先、整包拒绝、回拷再判）+ 15 个插值全部 `shlex.quote`。细节、六处由测试与真机冒烟暴露的补防线/补功能与全部红绿数字见 7.5 回填表与 **7.8** | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 的多段变体 + 测试 **88 项**（38/28/22），全量 376 → **464** |
 | **P4** | ✅ 已完成：OpenAPI 契约守卫。**口径按实测改了** —— 不声明真实不存在的 401/403，而是声明**真实的 404** + `components.securitySchemes`（`apiKey` / `in: cookie`）；识别方式是"显式清单为真相 + 依赖图/AST 交叉校验"（两条流式路由的身份在函数体里，机器识别不到）。设计、四项决策、七处反向改代码与 29 次对照见 **第 8 节** | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 新模块 1 个（`openapi_contract.py`）+ `web_main.py` 一次接线 + 测试 **48 项**，全量 464 → **512** |
+| **P5** | ⏸ **设计稿见第 9 节，四项决策待确认后才实施**：下载根移出源码树（实测 `src/download` 当前 **0 个文件**、`display_messages` 8 条里 **0 条**含下载链接 → 换形态**零迁移成本**）；落 `data/downloads/{user_id}/`；`/api/download` 落实 B 档归属（P4 清单里唯一一条 PUBLIC→OWNER：`security` 10→11、声明 404 6→7）。**最要紧的是决策二**：`LOCAL_FALLBACK_DIR` 默认等于下载根，不跟着下沉就等于一边修 HTTP 面的越权、一边在工具面新开一个跨用户读取 | 它是 P4 契约里唯一明写"待办"的公开路由，也是第 5 节决策 1（零登录依赖回环）最具体的兑现项 | `download_paths.py` + 4 个调用点 + `.gitignore` + P4 清单同步 + 新测试预计 20–24 项（全量约 535） |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
 P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 **512 项**）
@@ -1052,6 +1053,116 @@ OWNER→AUTH_ONLY、AUTH_ONLY→OWNER 却不带 404、注入关掉回到基线�
 - **不做 MCP token / `X-Service-Key`**：第 2 节问题一里就定成"决策记录 + 可选项"；本机进程直连 MCP 仍不经审批，
   这条与"绑定 ≠ 鉴权"的残余风险一起挂着。
 - 契约只覆盖 HTTP 面。MCP(9000) 的工具清单没有等价的守卫，因为它不是 OpenAPI 消费者。
+
+---
+
+## 9. P5 下载归属 + 源码树隔离（2026-10-25 出稿，**四项决策待确认，本轮未实施**）
+
+### 9.0 这一轮要合上的三件事
+
+1. **移根**：下载根 `DOWNLOAD_DIR` 现在算出来是 `C:\Users\16078\Desktop\ERP-AI\src\download`
+   （`src/agent/download_paths.py:28`：`Path(__file__).parent.parent / "download"`），在源码树里；
+   搬到运行期目录 `data/downloads/` 并进 `.gitignore`。
+2. **per-user 隔离**：落成 `data/downloads/{user_id}/`，三个写入点全部写进当前身份的目录。
+3. **B 档归属**：`GET /api/download/{filename}` 从 PUBLIC 变成"按身份限根"，
+   A 拿 B 的文件名必须拿不到。8.6 那条"不给 `/api/download` 加归属"的待办就此收口。
+
+### 9.1 实测现状（2026-10-25，全部数字来自本机实跑）
+
+| 项 | 实测值 |
+|---|---|
+| `DOWNLOAD_DIR` | `…\ERP-AI\src\download`，`exists=True`，**条目数 0** |
+| `data/` 目录 | **不存在**（顶层只有 `docs/ evals/ frontend/ src/`） |
+| `.gitignore` | 第 34 行已有 `src/download/`；`git ls-files src/download` 为空 —— 从未跟踪过任何文件 |
+| 迁移成本 | **0 个文件 + 0 条含下载链接的历史消息**（`display_messages` 共 8 条，正则匹配 `api/download` 命中 0 条）→ 换 URL 形态不需要迁移，旧链接本来就已经是死链 |
+| `safe_child(...)` 的调用点 | **4 处**：`document_generator.py:239`（宿主回退写）、`download_sandbox_file.py:73`（沙箱分支）、`:111`（本地回退复制）、`web_main.py:138`（HTTP 读取）。**四全部用 def 期绑定的默认根**，因此扁平、无身份 |
+| 写入点能不能知道身份 | **能**：`runtime_context.get_current_user_id()`（ContextVar，默认 `default_user`），`chat.py:118` 在流开始时用**服务端签发的** `identity.user_id` 绑定；`download_sandbox_file.py:33` 已经在用它选沙箱。`document_generator` 目前**没有** import 它 |
+| 身份 id 的真实形态 | 服务端签发：`u_` + 12 位 hex（`auth.py:61`）。库里现存 `u_4234d291e643`（7 个会话）；另有 `review_probe_user` / `write_probe_user`（第 5 节决定原样保留的探针）与 `sandbox_cache` 里的 `default_user` / `user-001`；测试里用的是 `user-mine` / `user-other`。**结论：不能用 `^u_[0-9a-f]{12}$` 这类格式白名单当校验**，否则既拒掉探针与测试身份，又把"格式"误当成"安全" |
+| 扁平根下的同名覆盖 | 实跑：同一根内两次 `safe_child("report.csv")` 返回**同一个路径**，落盘文件数 1、内容为最后一次 → 今天 A 与 B 只要文件名相同就互相覆盖，且**任何一方都能取走对方的文件**（读取点不要身份） |
+| 本地回退根 | `LOCAL_FALLBACK_DIR` 默认**等于 `DOWNLOAD_DIR`**（`download_paths.py:36`），`safe_local_source` 只判"解析后在不在根内" |
+| 契约侧的连带 | P4 清单里 download 是 3 条 PUBLIC 之一，`reason` 写着"待办：B 档归属"；改成私有后 `security` 数 10→**11**、声明 404 的 6→**7**、PUBLIC 3→**2**（`test_openapi_contract.py` 里 `test_private_route_count_with_security_is_ten`、`test_owner_routes_are_six_auth_only_four_public_three`、`test_download_route_is_the_documented_pending_item` 三条要同步，另有一条按 17 计数的对照要重算） |
+| 消息里链接的 host | 三处写死 `http://localhost:8000/api/download/…`。实测本机 `getaddrinfo('localhost', 8000)` **把 `::1` 排在第一位**，而后端只监听 `127.0.0.1:8000`（`netstat` 复核）；`http://localhost:8000/health` 仍然 200 —— 因为客户端会回落到下一个地址。也就是说**能用，但每次先吃一次失败连接**；`frontend/src/lib/api.ts:10` 正是为此早已不再写死 `localhost:8000` |
+
+### 9.2 四项待确认决策（每项都配了上面的实测数字）
+
+**决策一：归属用什么机制。**
+- **A（建议）目录即归属，URL 不变**：服务端用 cookie 身份拼根 `data/downloads/{user_id}/`，
+  `{filename}` 仍只接受单段纯文件名。跨身份命中不了文件 → 与"不存在"共用 404，
+  不新增信息面（P1 定 404 的口径延续）。改动面最小：4 个调用点 + 1 个新函数。
+- B URL 带身份 `/api/download/{user_id}/{filename}` 并校验 `user_id == 当前身份`：
+  多一条路径参数要净化，且把身份 id 写进 URL（进浏览器历史与后端日志）。零迁移成本下没有收益。
+- C 文件名内嵌身份（`u_xxx__report.csv`）+ 扁平根：不改目录结构，但"隔离"退化成解析字符串，
+  P0 的两条双保险之外还要再加第三条规则，回归面反而变大。
+
+**决策二：本地回退根跟不跟着下沉（这是本轮最要紧的一条）。**
+移根之后 `data/downloads` 里面**就是全部用户的目录**，若 `LOCAL_FALLBACK_DIR` 仍等于下载根，
+那么"沙箱不可用时只能读回退根内已有文件"这条 P2 规则会**因为本次改动而变成跨用户读取面**：
+A 的回退分支可以把 `u_B/report.csv` 复制进自己的目录并生成链接。
+- **A（建议）回退根 = 当前身份的子目录**，`ERP_LOCAL_FALLBACK_DIR` 仍留给运维显式覆盖；
+  `safe_local_source` 已经是**调用时**取根（`:136`），所以这条只需要把传进去的根换成 per-user，
+  不用动函数本身。
+- B 保持整根：等于一边修 HTTP 面的越权、一边在工具面新开一个越权，不接受。
+
+**决策三：同一身份内同名怎么处理。**
+实测今天就是"后写覆盖"。隔离之后覆盖只发生在自己目录内，不再跨人。
+- **A（建议）保持覆盖**：语义与今天一致，模型重复生成同名文件就是更新，不动 URL 形态。
+- B 加短随机后缀：消灭静默覆盖，但消息里的文件名不再等于模型给的那串，
+  前端展示与用户预期都要跟着改。
+
+**决策四：顺手收掉的两条相邻项（可全不做）。**
+- 三处 `http://localhost:8000/api/download/…` 改成相对路径 `/api/download/…`，
+  走 Next 的 rewrite（实测证据见 9.1 最后一行：`::1` 排在第一位，现在靠客户端回落才通）。
+- 空的 `src/download/` 怎么处置：`web_main.py:128` 每次启动都会 `mkdir`，所以只要代码一改它就不会再生成；
+  磁盘上这个空目录**我不擅自删**，需要你明确同意（`.gitignore` 第 34 行会换成 `data/downloads/`）。
+
+### 9.3 设计（改动面，确认后实施）
+
+`src/agent/download_paths.py` 是唯一定义根的地方（P0 就是这个理由单独立模块），所以：
+
+1. `DOWNLOAD_DIR = Path(get_env("ERP_DOWNLOAD_DIR", <repo>/data/downloads))`，
+   新增 `user_download_root(user_id) -> Path | None`：先用 `is_safe_relative_path(seg)`
+   判身份段的**形态**（拒 `/`、`\`、`..`、盘符、首尾空格/点），再返回根；不合法返回 `None`，
+   调用方一律当"拒绝"处理，**不许回退到扁平根**（与 P0 对 `safe_child` 的要求一致）。
+   格式白名单（`^u_…`）明确不用，理由见 9.1。
+2. `safe_child` 的默认根陷阱：现在 `root: Path = DOWNLOAD_DIR` 是 def 期绑定
+   （`test_sandbox_ownership.py:111-112` 已被这个坑咬过一次）。改成写入点显式传
+   `user_download_root(...)`，默认值只留给"确实要整根"的场景。
+3. 四个调用点：`document_generator` 回退分支补 `get_current_user_id()`；
+   `download_sandbox_file` 两条分支与 `web_main` 的读取点各加一次身份解析
+   （读取点用 `require_identity`，**这条路由因此要挂 Depends**，P4 清单里它是唯一一条
+   从 PUBLIC 改 OWNER 的，`auth_via` 从 `none` 变 `depends`）。
+4. `.gitignore`：`src/download/` → `data/downloads/`（保留旧行或替换，见决策四）。
+5. P4 契约同步：download 条目改 OWNER + `rejections=("404",)`，`reason` 从"待办"改写成实现说明；
+   `test_download_route_is_the_documented_pending_item` 换成"归属已实现且 URL 不含身份 id"。
+
+### 9.4 测试与反向对照计划（按规矩：拆防线必须红，且能指认是哪条规则炸的）
+
+新增 `src/test/test_download_ownership.py`（预计 20–24 项），至少包含：
+
+- **正向**：两个身份各写各的目录，互不可见；同身份内可下载；`data/downloads` 不在源码树内
+  （断言 `DOWNLOAD_DIR` 不是 `src/` 的后代，且 `.gitignore` 里有它 —— 结构性检查，不靠文本 grep 猜）。
+- **`../` 逃逸（用户点名要的那条）**：既有 4 种形态（P0 已在 `test_download_traversal.py:89-92` 钉住）
+  全部继续 404；**再加一条本轮特有的"跨用户形态"**：已认证为 A 的身份去请求 B 目录里的真实文件名
+  → 必须 404，且与"文件不存在"同状态码（不许变成 403 去确认"B 的文件存在"）。
+- **反向对照（落盘 + 进程内各一组）**：① 把 `user_download_root` 的返回值换成扁平根 → 跨用户那条必须红；
+  ② 把回退根从 per-user 改回整根 → 决策二那条必须红；③ 把读取点的 `require_identity` 摘掉 →
+  P4 的依赖图交叉校验必须红（这条是 P4 守卫的第一次真实回检，顺带证明 8.2 的三方核对不是摆设）；
+  ④ 把清单档位留在 PUBLIC 而代码已私有 → P4 的产物侧红；⑤ 用 `..` 形态的 user_id 造一个目录段 →
+  `user_download_root` 必须返回 `None` 且**不创建任何目录**。
+- 现有 25 项 `test_sandbox_ownership` 与 9 项 `test_download_traversal` 里"写入真实 DOWNLOAD_DIR
+  并自己清理"的假设要跟着 per-user 根改写（`DOWNLOAD_DIR.parent` 那两处 canary 位置不再成立）。
+
+### 9.5 预期数字（确认后回填实测值）
+
+离线全量 512 → 约 **535**（新增 20–24，另有个位数改写）；契约侧 `security` 10 → **11**、
+404 声明 6 → **7**、PUBLIC 3 → **2**；README 与 DEV_SETUP 两处总数同步（记忆里那条"每次加测试都要同步两处"）。
+
+### 9.6 本轮不做
+
+- 下载文件的生命周期回收（现在没有任何清理：文件写下就永久留在盘上；要做得设计 TTL 与配额）。
+- 跨身份共享/转发的下载链接（等于要把 P4 的 404 口径改成能力凭证，另一件事）。
+- 容器侧 `download_skill.py` 的 `zf.extractall` 与 `curl … | bash` —— 按你的排序放在 P5 之后。
+
 
 
 
