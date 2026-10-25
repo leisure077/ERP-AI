@@ -12,6 +12,7 @@ Harness 核心思想：
 沙箱由 SandboxManager 统一管理，不直接暴露给 Agent。
 """
 import json
+import os
 import docker
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -23,6 +24,24 @@ from ..config import SANDBOX_WORK_DIR, SANDBOX_IMAGE
 
 # 项目根目录（用于定位本地文件同步到沙箱）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+
+# ============================================================
+# 加固失败异常
+# ============================================================
+
+class SandboxHardeningError(RuntimeError):
+    """安全参数无法生效时抛出。
+
+    存在这条异常的原因就是本轮实测到的事故（`docs/AUTH_DESIGN.md` 10.1.6）：
+    seccomp 参数被当成文件路径传给 Docker → 容器 start 返回 500 → 旧代码在
+    `except Exception` 里静默改建一台**没有任何防护**的容器并照常返回。调用方
+    看不出区别，于是"代码在沙箱里执行"这句话在整个预热池上都不成立。
+
+    现在加固失败必须是**一次可见的失败**，而不是一次无声的降级。
+    只有显式设置 `SANDBOX_ALLOW_BASIC_FALLBACK=1` 才允许降级，
+    也就是说"没防护"必须是一个有意做出的决定。
+    """
 
 
 # ============================================================
@@ -64,6 +83,71 @@ _BUILTIN_SECCOMP = str(Path(__file__).parent / "seccomp.json")
 
 
 # ============================================================
+# seccomp 档案加载
+# ============================================================
+
+def _load_seccomp_profile(config: SandboxConfig) -> str | None:
+    """读取 seccomp 档案内容并在**送进 Docker 之前**验它是合法 JSON。
+
+    这里必须是"内容"而不是"路径"：Docker API 的 `HostConfig.SecurityOpt` 里
+    `seccomp=` 后面直接跟档案 JSON（`docker run --security-opt seccomp=<file>` 那个
+    形态是 CLI 在本地读完再发出去的）。旧代码传了路径，daemon 把它当 JSON 解析，
+    于是报 `invalid character 'C'`（`C:\\Users\\...` 的首字符）—— 见 10.1.6。
+
+    `use_seccomp=True` 而档案缺失或非法时**抛错**而不是"就当没开"：后者会让
+    seccomp 这一层静默消失，与它要防的事故同类。
+    """
+    if not config.use_seccomp:
+        return None
+
+    path = Path(config.seccomp_path or _BUILTIN_SECCOMP)
+    if not path.exists():
+        raise SandboxHardeningError(f"seccomp 档案不存在：{path}")
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise SandboxHardeningError(f"seccomp 档案读取失败：{path}（{exc}）") from exc
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise SandboxHardeningError(f"seccomp 档案不是合法 JSON：{path}（{exc}）") from exc
+    if not isinstance(parsed, dict) or "defaultAction" not in parsed:
+        raise SandboxHardeningError(
+            f"seccomp 档案缺少 defaultAction，Docker 会拒：{path}"
+        )
+    return raw
+
+
+def _basic_fallback_allowed() -> bool:
+    """是否允许降级到无防护容器。
+
+    **调用时**读环境变量而不是 import 时取值的理由与 P5 那条"按值 import 的根 patch 不到"
+    是同一个（`docs/AUTH_DESIGN.md` 9.7.3）：这个开关既要能被运维在运行期显式打开，
+    也要能被测试钉住。
+    """
+    return os.environ.get("SANDBOX_ALLOW_BASIC_FALLBACK", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _discard_partially_created(client, name: str) -> None:
+    """清掉本次创建但没起来的**同名**容器。
+
+    只按 `name` 精确取一台，绝不按镜像/前缀批量清理 —— 本机常驻着别人的在制工作。
+    """
+    try:
+        existing = client.containers.get(name)
+    except docker.errors.NotFound:
+        return
+    try:
+        existing.stop(timeout=3)
+    except Exception:
+        pass
+    try:
+        existing.remove(force=True)
+    except Exception as exc:
+        sandbox_logger.warning(f"Could not discard partial container {name}: {exc}")
+
+
+# ============================================================
 # 安全沙箱创建（Docker SDK）
 # ============================================================
 
@@ -82,15 +166,15 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
 
     Returns:
         CustomOpenSandbox 实例（已连接到新建容器）
+
+    Raises:
+        SandboxHardeningError: 任一安全参数无法落地（seccomp 档案缺失/非法、
+            容器创建失败）。默认**不会**退回到无防护容器 —— 见该异常的文档。
     """
     if config is None:
         config = SandboxConfig()
 
-    seccomp_path = config.seccomp_path or _BUILTIN_SECCOMP
-    seccomp_profile = None
-    if config.use_seccomp and Path(seccomp_path).exists():
-        with open(seccomp_path, "r") as f:
-            seccomp_profile = f.read()
+    seccomp_profile = _load_seccomp_profile(config)
 
     client = docker.from_env()
 
@@ -133,7 +217,8 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
     # seccomp 安全策略
     security_opts = []
     if seccomp_profile:
-        security_opts.append(f"seccomp={seccomp_path}")
+        # 传**档案内容**，不是路径。见 `_load_seccomp_profile` 的成因说明。
+        security_opts.append(f"seccomp={seccomp_profile}")
     security_opts.append("no-new-privileges:true")
     host_config_kwargs["security_opt"] = security_opts
 
@@ -169,17 +254,25 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
         )
 
     except Exception as e:
-        # 安全创建失败时，回退到基础模式
-        sandbox_logger.warning(
-            f"Secure sandbox creation failed ({e}), falling back to basic mode"
-        )
-        try:
-            existing = client.containers.get(config.name)
-            existing.stop(timeout=3)
-            existing.remove(force=True)
-        except docker.errors.NotFound:
-            pass
+        # 先把这次没起来的同名容器清掉（`docker` 在 start 失败时仍会留下 Created 状态的对象）。
+        # 这是本函数既有行为，不是本轮新增的删除面 —— 见 10.6 的披露。
+        _discard_partially_created(client, config.name)
 
+        if not _basic_fallback_allowed():
+            client.close()
+            raise SandboxHardeningError(
+                f"加固沙箱创建失败：{e}. 已拒绝回退到无防护容器 —— "
+                f"read-only / cap_drop / seccomp / tmpfs 配额 / 资源上限只要有一项没落地，"
+                f"『代码跑在沙箱里』就不能再当成风险隔离来引用"
+                f"（实测 uid 0 且 / 可写的容器见 docs/AUTH_DESIGN.md 10.1.6）。"
+                f"确需降级请显式设置环境变量 SANDBOX_ALLOW_BASIC_FALLBACK=1。"
+            ) from e
+
+        # 只有在调用方显式开关打开时才允许降级，且必须是 ERROR 而不是 warning。
+        sandbox_logger.error(
+            f"Secure sandbox creation failed ({e}); "
+            f"SANDBOX_ALLOW_BASIC_FALLBACK is set -> creating UNHARDENED container"
+        )
         container = client.containers.run(
             image=config.image,
             name=config.name,
@@ -188,8 +281,9 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
             working_dir=config.work_dir,
             environment=environment,
         )
-        sandbox_logger.info(
-            f"Basic sandbox created (fallback): {config.name} ({container.id[:12]})"
+        sandbox_logger.error(
+            f"Basic sandbox created (explicit fallback, NO hardening): "
+            f"{config.name} ({container.id[:12]})"
         )
 
     client.close()
