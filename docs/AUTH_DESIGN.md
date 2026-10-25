@@ -4,7 +4,7 @@
 `web_fetch` / `install_skill` SSRF、CORS。
 本稿只做取证与方案选择，所有数字来自本轮实测。
 **决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2 已实施（6.1）、P2.5 已实施（6.2）、
-**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**；**P5（下载归属 + 源码树隔离）第 9 节：四项决策同日确认、同日实施，实测落点与 13 次反向对照见 9.7**；**P6（容器侧技能下载清理）第 10 节：设计稿已出、三条口径待确认，未动代码**。
+**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**；**P5（下载归属 + 源码树隔离）第 9 节：四项决策同日确认、同日实施，实测落点与 13 次反向对照见 9.7**；**P6（容器侧技能下载清理）第 10 节：三条口径同日确认为 A/A/A、同日实施（`7241191` + `f76c767`），落点、13 次落盘反向对照与真机 23 项复验见 10.8**。
 文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
 `src/test/test_download_traversal.py` 里，文档只写结论与成因。
 
@@ -300,10 +300,10 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P3** | ✅ 已完成：`net_guard.safe_get` 逐跳校验 + `install_skill` GitHub 四主机白名单 + 三层体积预算 + 类型白名单 + zip-slip（签名优先、整包拒绝、回拷再判）+ 15 个插值全部 `shlex.quote`。细节、六处由测试与真机冒烟暴露的补防线/补功能与全部红绿数字见 7.5 回填表与 **7.8** | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 的多段变体 + 测试 **88 项**（38/28/22），全量 376 → **464** |
 | **P4** | ✅ 已完成：OpenAPI 契约守卫。**口径按实测改了** —— 不声明真实不存在的 401/403，而是声明**真实的 404** + `components.securitySchemes`（`apiKey` / `in: cookie`）；识别方式是"显式清单为真相 + 依赖图/AST 交叉校验"（两条流式路由的身份在函数体里，机器识别不到）。设计、四项决策、七处反向改代码与 29 次对照见 **第 8 节** | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 新模块 1 个（`openapi_contract.py`）+ `web_main.py` 一次接线 + 测试 **48 项**，全量 464 → **512** |
 | **P5** | ✅ 已完成：下载根移出源码树（`src/download` → `data/downloads/{user_id}/`，实测换根**零迁移成本**：旧根 0 个文件、历史消息 0 条含下载链接）；`/api/download` 落实 B 档归属，**目录即归属、URL 不含身份 id**；本地回退根跟着下沉（决策二）；P4 清单新增 `OWNER_PATH` 档（`security` 10→11、声明 404 6→7）。四项决策与实施记录见 **9.2 / 9.7** | 它是 P4 契约里唯一明写"待办"的公开路由，也是第 5 节决策 1（零登录依赖回环）最具体的兑现项 | `download_paths.py` + 4 个调用点 + `.gitignore` + P4 清单同步 + 新测试 **36 项**（另改写 2 个旧模块），全量 512 → **555** |
-| **P6** | ⏸ **设计稿已出（第 10 节），等三条口径确认，未动代码**：容器侧 `download_skill.py` 的处置、`curl \| bash` 教唆文本的处置、以及 `sandbox_setup.py` 那个"seccomp 传路径 + 静默回退 basic"要不要本轮一起修。**靶子已被实测更正**：`zf.extractall` 的经典路径穿越在容器 3.11.17 与宿主 3.12.9 上都逃不出目标目录，所以要清的是"无门禁出站 + 先解后验 + 静默覆盖 + 无预算"这四点 | 它是宿主 `install_skill`（P3 已加固）之外的**第二份裸实现**，而 `execute` 工具实测在册且**不在 HITL 名单**里；另外三条在跑沙箱实测**一条防护都没生效**，这直接决定"容器里执行"能不能继续当风险隔离来引用 | 预计删除 2 个文件 + 改 1 个 SKILL.md +（若修底座）`sandbox_setup.py` 两行 + 新测试 **30 ~ 60 项**，555 → **585 ~ 620** |
+| **P6** | ✅ 已完成（决策一/二 = `7241191`，决策三 = `f76c767`）：**三条口径同日全部确认为 A**。除设计稿列的三项之外，实施时还多修了一处它没预见的缺陷 —— 仓库里那份 seccomp 档案本身缺 `arch_prctl`/`ioctl`，一挂上任何 glibc 进程都起不来（`Cannot allocate TLS block`），见 10.8.3 第 4 条。容器侧 `download_skill.py` 的处置、`curl \| bash` 教唆文本的处置、以及 `sandbox_setup.py` 那个"seccomp 传路径 + 静默回退 basic"要不要本轮一起修。**靶子已被实测更正**：`zf.extractall` 的经典路径穿越在容器 3.11.17 与宿主 3.12.9 上都逃不出目标目录，所以要清的是"无门禁出站 + 先解后验 + 静默覆盖 + 无预算"这四点 | 它是宿主 `install_skill`（P3 已加固）之外的**第二份裸实现**，而 `execute` 工具实测在册且**不在 HITL 名单**里；另外三条在跑沙箱实测**一条防护都没生效**，这直接决定"容器里执行"能不能继续当风险隔离来引用 | 预计删除 2 个文件 + 改 1 个 SKILL.md +（若修底座）`sandbox_setup.py` 两行 + 新测试 **30 ~ 60 项**，555 → **585 ~ 620** |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
-P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，**P5 之后 555 项**）
+P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，P5 之后 555 项，**P6 之后 579 项**）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -1256,7 +1256,7 @@ B 档归属 + 反向对照，决策四只选 1"，所以 9.3 改动清单第 4 �
 
 ---
 
-## 10. P6 容器侧技能下载清理（2026-10-25 出稿，**未实施，等口径确认**）
+## 10. P6 容器侧技能下载清理（2026-10-25 出稿，**同日三条口径全部确认为 A 并实施**，实施记录见 10.8）
 
 ### 10.0 一句话：这一轮要合上的不是 zip-slip，是"第二条没人管的下载路"
 
@@ -1470,6 +1470,144 @@ P5 之后代码里已无一处引用该路径、`web_main.py` 的 `mkdir` 也已
 `.gitignore:38` 那行 `src/download/` **保留** —— 它是"旧根曾经在这里"的可查证据，
 第 36-37 行的注释已经说明了它的历史身份；保留成本为零，删掉反而让 P5 的换根叙事缺一处锚点。
 （补充事实：git 不跟踪空目录，所以这一步不会出现在任何 diff 里。）
+
+### 10.8 P6 实施记录（2026-10-25，三条口径同日确认为 A / A / A）
+
+#### 10.8.1 落点与实测数字
+
+两个 commit，按用户"每完成一次修改就提交一个"的规矩分开：
+
+- `7241191`（决策一 + 决策二）：删 `src/skills/main/skill-management/download_skill.py`（78 行）与
+  `src/skills/pdf-image-text-extractor.md`（63 行），顺带清掉一份已经对不上源码的陈旧
+  `__pycache__/download_skill.cpython-312.pyc`；`SKILL.md` 第 1 节改成 `install_skill(url, skill_name)`
+  的工具用法 + 守卫四步；新增 `src/test/test_container_skill_surface.py`。
+- `f76c767`（决策三）：`sandbox_setup.py` 的 `security_opt` 改传**档案内容**、新增
+  `SandboxHardeningError` 与 `_load_seccomp_profile` 的前置校验、取消静默降级（改为显式开关）、
+  新增 `_discard_partially_created`；`seccomp.json` 补两项 syscall；新增
+  `src/test/test_sandbox_hardening.py`。
+- `src/download/` 空目录已按 10.7 用 `rmdir` 收掉，`.gitignore` 那行按要求保留。
+
+数字（全部实测，不是估计）：
+
+| 项 | P6 前 | P6 后 | 说明 |
+| --- | --- | --- | --- |
+| 离线全量 | 555 | **579** | `Ran 579 tests ... OK, skipped=1`（唯一 skip 仍是本机无建符号链接权限那条）。555 → 567（`7241191`）→ 579（`f76c767`） |
+| 新测试 | — | **24 项**（12 + 12） | 设计稿 10.5 估的是 **30 ~ 60**，偏低的那半原因见 10.8.4 |
+| 技能目录磁盘文件（不含 `__pycache__`） | 14 | **12** | 其中 9 个 `SKILL.md` + 1 个 `chart_params.md` + 2 个业务 `.py` |
+| `SkillsSyncMiddleware` 上传集合 | 14 | **12** | 真机日志：`Skills synced: 12 uploaded, 0 deleted (total: 12 files)` |
+| `SkillCatalog` 的 `SKILL.md` 索引数 | 9 | **9（不变）** | 10.5 写的"9 → 8"是**错的**：被删的是一份 `.py` 和一份非 `SKILL.md` 的 md，两个都不进索引 |
+| seccomp 白名单名字数 | 341 | **343** | 补 `arch_prctl`、`ioctl`；diff 只有 2 行 |
+
+#### 10.8.2 13 次落盘反向对照（驱动脚本 `.tmp/zz_p6_reverse_controls.py`，不进仓库）
+
+每个控制只改一处 → 跑对应模块 → `finally` 按字节还原并核 sha256 → 新建的探针文件在控制内删。
+**红项数按 unittest 的口径统计，subTest 级**（一条用例里 3 个 subTest 失败记 3），这一点前几轮没写明，
+容易被拿去和"用例数"混着比，所以这里显式声明。
+
+| 编号 | 拆掉的防线 | 红 | 炸的具体位置 |
+| --- | --- | --- | --- |
+| R1 | 从父提交原样放回 `download_skill.py` | 4 | `test_no_undeclared_primitive`（S1 点名 `net:urllib.request`）、`test_removed_files_stay_removed`、`test_p6_removed_paths_are_not_uploaded`、`test_upload_set_matches_manifest`（S4） |
+| R2 | 放回那份管道执行手册 | 4 | `test_no_pipe_to_interpreter_in_any_skill_doc`（报文件:行号）+ 上面 S4/删除清单那三条 |
+| R3 | 往一份**正常**的 md 末尾追加一行"远端脚本直接进 shell"的指令 | 1 | 只有 S3 红 —— 证明 S3 不是靠文件名匹配 |
+| R4 | 新增一个技能目录，脚本里只放 `subprocess` | 2 | `test_no_undeclared_primitive` 点名 `exec:subprocess` + S4 集合数变 14 |
+| R5 | `SKILL.md` 第 1 节改回旧的那条仓库内脚本下载指令 | 1 | `test_install_section_points_to_the_host_tool`（小节定位，不看整文件） |
+| R6 | 清单里给 `fetcher.py` 多声明一种能力 | 1 | `test_manifest_has_no_drift` —— 清单↔代码双向核对里"声明了但代码里没有"那一半 |
+| R7 | 把 `execute` 加进 `INTERRUPT_REQUIRED_TOOLS` | 1 | `test_execute_approval_state_matches_manifest`（测漂移，不是测拦截） |
+| R8 | 从必需审批名单里改掉 `order_create` 的键名 | 1 | `test_business_write_tools_stay_approved` —— 审批名单本身也在钉，少了就是回退 |
+| R9 | `security_opt` 改回传**路径** | 3 | 同一条 `test_security_opt_carries_profile_content` 的三个 subTest：可 `json.loads`、与文件文本相等、不含宿主路径形态 |
+| R10 | 把"默认拒绝降级"的闸门判断改成永真 | 1 | `test_raises_and_does_not_build_unhardened_container` |
+| R11 | 档案里删掉 `arch_prctl` | 1 | `test_builtin_profile_can_boot_glibc` |
+| R12 | `read_only` 默认值改 `False` | 2 | `test_other_hardening_kwargs_present` + 连带 `test_use_seccomp_false_is_an_explicit_choice`（它也断言了 kwargs 形态） |
+| R13 | 档案缺失时 `return None`（= 就当没开 seccomp） | 1 | `test_missing_profile_raises_before_docker`（"在 `docker.from_env` 之前"就抛） |
+
+**13/13 红到位，23 项次红，还原 sha256 全部一致，跑完 `git status` 干净。** 两处要如实说的：
+
+1. 前 5 个控制与后 8 个控制是**分两趟**跑的 —— 第一趟在 R6 的驱动脚本里踩了一个多写的右括号
+   （正则 `unbalanced parenthesis`）而中止。崩点在该控制的 `mutate` 之前，盘上没留东西，
+   R1~R5 的数来自第一趟，R6~R13 来自第二趟，两趟各自的基线都先测过是 0 红。
+2. **R10 只红 1 条，比预期少。**"显式开关打开时允许降级"那两条在闸门被拆掉之后**仍然绿**：
+   它们断言的只是开关打开后的形态，闸门是不是被绕过它们管不着。这不影响 R10 的结论
+   （ raise 路径确实被钉住了），但它是本轮唯一一处"红得比设计稿少"，按老规矩记在案而不是抹平。
+
+#### 10.8.3 由测试与实测反过来改代码 / 改测试的六处
+
+1. **S1 从"一律禁止"改成"显式清单"。** 设计稿写的是 AST 禁掉技能目录里所有网络与执行原语，
+   第一版实现当场红：`web-content-fetcher/fetcher.py` 与 `web-scraper/scraper.py` 是业务功能，
+   确实 `requests.get` + `subprocess.check_call`（pip 装依赖）。改成清单为真相 + 双向核对（沿用 P4 的口径），
+   红线仍然是硬的，只是**新增一条出口必须显式写进清单**这件事变成了必须做的动作。
+2. **假 docker client 起初只在成功时记录 kwargs** → 2 条红（`1 != 2`、`0 != 1`）。
+   改成**先记录再抛异常**，这才符合 Docker 的真实行为：`create` 是成功的，`start` 才返回 500。
+   这一改让"原始异常被保留"这类断言有了可查的对象。
+3. **两处测试自身的错**：`mock.patch(ss.sandbox_logger)` 这种字符串 patch 用法无效（改
+   `mock.patch.object(ss, "sandbox_logger", logger)`）；探针把非法 JSON 写进包目录（改
+   `tempfile.TemporaryDirectory()`）。另外"原始 Docker 报错文本必须传下来"这条断言原先挂在
+   `logger.error` 上，挪到了抛出的异常消息上 —— 抛异常才是这条防线的产物。
+4. **档案本身不可启动 —— 设计稿完全没预见，纯离线测试也测不出来。** 修完传参之后真容器
+   `exit 127` + `Fatal glibc error: Cannot allocate TLS block`。二分：不带自定义 seccomp、其余加固全上（V1）
+   一切正常；带仓库里那份档案（V2 多架构 / V3 仅 x86）都死 → 问题在档案内容而不是架构字段。
+   根因是那份手删出来的 341 项白名单里缺 `arch_prctl`（glibc x86-64 初始化 TLS 必需）和
+   `ioctl`（python 的 `isatty`、pip、git 都要）。补这两项（V4）后功能检查全过。
+   落盘是 2 行 diff，并**新增一条结构性离线用例** `test_builtin_profile_can_boot_glibc`
+   （断言这两个名字必须在册，docstring 里写清 V1/V2/V3 的实测证据）—— 否则这个洞下次还是只有真机能发现。
+5. **探针自己的账**：那一轮报"容器内实际 14 个"而上传只有 12，是探针在同步之前自己往
+   `/skills/probe/` 写了 2 个文件又被 `find /skills -type f` 数了进去。属于探针计数问题，
+   已在探针里排除 `/skills/probe/*`，复跑后 **23 项全过**（10.8.5）。
+6. **一次容器重启后 `/skills` 是空的**，一度像"同步没生效"。实测确认不是缺陷：`/skills` 是
+   tmpfs 挂载（`rw,nosuid,nodev,size=128m`），内容按设计随容器生命周期消失，必须由
+   `SkillsSyncMiddleware` 重新铺 —— 这条事实写进 10.8.6 的运维口径。
+
+#### 10.8.4 与设计稿的偏离（连同新代价）
+
+- 10.4 的 **S5 整行作废**：决策一选 A 之后"保留下来的解包器"并不存在，而它要防的经典 zip-slip
+  靶子本身已被 10.1.2 实测证伪（宿主 3.12.9 / 容器 3.11.17 同一份探针，目标目录外落盘 0）。
+- 10.5 预估 **30 ~ 60 项**，实测 **24 项**。差额几乎全在 S5 那块 payload 矩阵上；
+  设计稿当时的估计是按"保留解包器"算的，这属于估计口径没跟着决策走，不是防线缩水。
+- 10.4 的 S4 行写"总数由 14 → 13"，**错**：两个被删文件都真的在上传集合里，实测 14 → **12**。
+- 10.5 的 `SkillCatalog` **9 → 8**，**错**：实测 9 → 9（见 10.8.1 表）。
+- **新增**一处改动不在 10.3 的清单里：`seccomp.json` 补 `arch_prctl`/`ioctl`。它是实施中被真机逼出来的
+  必要组成 —— 不改就一条功能都跑不起来，"修加固"会退化成"关掉加固"。
+
+#### 10.8.5 真机复验（决策三选 A 的前置约定）
+
+`.tmp/zz_p6_hardened_probe.py` 走的是**产线代码路径**（`create_secure_sandbox` + `SkillsSyncMiddleware`），
+容器名 `zz-p6-hardened-probe3`：**合计 23 项，失败 0 项**。其中 **20 项是断言**：
+
+- HostConfig 形态：`ReadonlyRootfs=true`、`CapDrop=['ALL']`、`PidsLimit=256`、`Memory=536870912`、
+  `NanoCpus=1000000000`、三个 tmpfs（`/skills` `/tmp` `/workspace`，尺寸与设计一致）、
+  `SecurityOpt` 里 `seccomp=` 后面首字符是 `{`（len=6593）且 daemon 侧可解析、`no-new-privileges:true` 与它共存。
+- 容器内真实后果：`/usr/local/lib/python3.11/site-packages` **写不进去**（断言 `Read-only file system`）；
+  `/skills` `/workspace` `/tmp` 可写；`python3 3.11.17` 能跑；
+  `tar`、`zipfile`/`shutil`、`pip install` 到 `PIP_TARGET=/workspace/python-packages` 并可 import、
+  多线程 + 子进程都在白名单内；`NoNewPrivs: 1`；`backend.write_file/read_file` 往返；
+  技能同步 12 个文件、0 失败。
+- 另有 **3 项按设计只记录不断言**（`record(..., True, 输出)` 这种形态）：`NetworkMode` 与容器出网面
+  （`pypi.org` / 宿主网关端口实测 OPEN）—— 本轮明确不动 `network_mode`，把现状钉成可对比的证据；
+  以及 `id -u; touch /etc/...` 那一条，它打印的是 uid 0 与 `/etc` 的 `Read-only file system`，
+  作为证据展示而不是判定（真正的只读判定在上一条 site-packages 那里）。
+  **口径要说清**：23 项里的"失败 0"是这 20 条断言的 0，不是 23 条判定。
+
+测完 **只 stop 不 rm**。本轮为取证留下、当前全部处于 stopped/exited 的容器：
+`zz-p6-hardened-probe`（档案修复前，exited 127）、`zz-p6-hardened-probe2`、`zz-p6-hardened-probe3`、
+`zz-p6-v1-noseccomp`、`zz-p6-v2-multiaarch`、`zz-p6-v3-x86only`、`zz-p6-v4-patched`（后四台是 seccomp 二分用的）。
+**没有删除过任何容器**；`sandbox_setup.py` 里既有的 `existing.remove(force=True)`（本轮未改）只会在
+按**同名**重建时触发，本轮没有走到那条路径。
+
+#### 10.8.6 新代价与运维口径
+
+- **已经在跑的 3 台 warm 容器仍然无防护**：`erp-sandbox-warm-63ad44678743` / `-fad3abc4d75d` /
+  `-fd77884432c5`（Up 26~28 小时，都创建在修复之前）。修复只作用于**新建**容器，
+  而 `_restore_from_mongodb` 仍可能把旧容器名交回给请求。所以"容器里执行所以风险有限"这句话
+  **在这批 warm 池被回收之前仍然不成立**。回收动作涉及删容器，按规矩交给人决定，本轮没有动。
+- **降级现在会硬失败**：以前是静默换成 basic 容器、上层完全无感；现在抛 `SandboxHardeningError`
+  并把原始 Docker 报错一起带出来。确需降级必须显式设 `SANDBOX_ALLOW_BASIC_FALLBACK=1`
+  （**调用时**读取而不是 import 时取值，所以运维能在运行期打开、测试也能钉住），
+  且日志是 ERROR 并含 `UNHARDENED`。取舍是：档案再次损坏时表现为"起不来"而不是"裸奔"。
+- **`/skills` 是 tmpfs**：容器重启即空，技能靠 `SkillsSyncMiddleware` 重铺；
+  任何"往 `/skills` 塞东西并期望它持久"的想法都不成立。
+- seccomp 白名单现在是 343 项，**按"跑通 21 项功能断言"倒推得来**，不是按最小权限正推。
+  将来容器里换运行时（node、git-lfs 之类）大概率再撞白名单，处理路径应该照本轮：
+  先二分确认是档案内容问题，补名字，并**给补进去的名字配一条结构性离线用例**。
+
 
 
 

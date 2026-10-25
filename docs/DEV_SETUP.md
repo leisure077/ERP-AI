@@ -120,19 +120,24 @@ python -m unittest src.test.test_ssrf_net_guard          # 38  出站唯一出�
 python -m unittest src.test.test_archive_defense         # 28  zip-slip、三层归档预算、字节签名、回拷落点
 python -m unittest src.test.test_skill_command_quoting   # 22  sandbox.execute 插值守卫（AST+语义+真 shell+真容器）
 python -m unittest src.test.test_openapi_contract        # 53  OpenAPI 契约守卫：清单↔产物↔依赖图/AST（正向 29 + 反向对照 24）
+python -m unittest src.test.test_container_skill_surface  # 12  容器侧技能面：AST 原语清单↔显式清单双向核对 + 指令面 + 同步集合 + 审批档位
+python -m unittest src.test.test_sandbox_hardening        # 12  沙箱加固：seccomp 传**内容**、档案前置校验、取消静默降级
 
 # P4 交付时另有两份**一次性取证脚本**，写在 gitignored 的 `.tmp/` 里、**不在仓库中**：
 #   .tmp/zz_p4_on_disk_control.py  改真文件 → 跑守卫子进程 → finally 按字节还原（9 轮，红 1–11 条）
 #   .tmp/zz_p4_live_openapi.py     用 TestClient 实拿 /openapi.json，验证的是出口而不是函数返回值
 # P5 的落盘对照同理：.tmp/zz_p5_reverse_controls.py（7 轮，改真实源码 → 跑 unittest 子进程 →
 #   sha256 逐字节还原；跑前预检 `# CONTROL` 残留）。各轮的红项数与归属见 docs/AUTH_DESIGN.md 9.7.2。
+# P6 也同理：.tmp/zz_p6_reverse_controls.py（13 轮，同上口径；红项数按 unittest 的 subTest 级统计）
+#   + .tmp/zz_p6_hardened_probe.py（走产线代码路径的真容器复验 23 项）
+#   + .tmp/zz_p6_seccomp_bisect.py / zz_p6_seccomp_patched.py（seccomp 档案二分）。数字见 10.8。
 # 要复现就按 docs/AUTH_DESIGN.md 8.4 / 9.7.2 的表自己搭一份；仓库里的进程内对照已经常驻全量。
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **555 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项；唯一 skip 是本机无建符号链接权限那条），
+发现式全量运行是 **579 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项；唯一 skip 是本机无建符号链接权限那条），
 另有记忆层 34 项：
 
 ```bash
@@ -230,3 +235,15 @@ NEXT_PUBLIC_CITATION_FIXTURE=1 npx next dev --webpack -H 127.0.0.1
    `web_main` 里那个按值 import 的 `DOWNLOAD_DIR` 不受 patch 影响（写测试时的坑，见
    `docs/AUTH_DESIGN.md` 9.7.3 第 4 条）；另外身份段本身也要过单段净化，含 `/`、`\`、`..`
    的 id 会直接被拒（返回 `None`），调用方必须当"拒绝"处理，不许回退到整根。
+
+8. **沙箱加固与降级开关（`SANDBOX_ALLOW_BASIC_FALLBACK`）**：`create_secure_sandbox()` 建的容器
+   默认带只读根 + `cap_drop=ALL` + seccomp 白名单（`src/agent/backends/seccomp.json`）+ 三个 tmpfs
+   + 内存/CPU/pids 上限。**P6 之前这些一条都没落地**：seccomp 被当成文件路径传给 Docker，`start`
+   返回 500，旧代码静默回退成无防护容器（实测见 `docs/AUTH_DESIGN.md` 10.1.6）。现在两件事都改了：
+   `security_opt` 传**档案内容**，档案缺失/非法 JSON/缺 `defaultAction` 会在**调 Docker 之前**抛
+   `SandboxHardeningError`；建容器失败也**不再静默降级**，而是把原始 Docker 报错带进异常抛出。
+   确实需要一台无防护容器时（例如排查 seccomp 白名单撞车），显式设
+   `SANDBOX_ALLOW_BASIC_FALLBACK=1`（值接受 `1/true/yes`，**调用时**读取），此时日志是 ERROR 且含
+   `UNHARDENED`。注意两点：仓库里那份档案必须含 `arch_prctl` 与 `ioctl`，缺任何一个 glibc 进程
+   都会 `Cannot allocate TLS block` 而起不来（10.8.3 第 4 条）；`/skills` 是 tmpfs，容器重启即空，
+   技能靠 `SkillsSyncMiddleware` 每次重铺，不要期望它持久。
