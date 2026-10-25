@@ -23,12 +23,14 @@ from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
 from ..backends.sandbox_holder import get_sandbox, has_sandbox
-from ..download_paths import DOWNLOAD_DIR as LOCAL_DOWNLOAD_DIR, safe_child
+from ..download_paths import safe_child, user_download_root
+from ..runtime_context import get_current_user_id
 
 # 沙箱内输出目录
 SANDBOX_OUTPUT_DIR = "/workspace/output"
-# 本地回退目录：与 /api/download 的读取根共用 download_paths 里的同一份定义，
-# 否则"写到哪"和"能读到哪"会各改一处而悄悄错开。
+# 本地回退目录：与 /api/download 的读取根共用 download_paths 里的同一份规则，
+# 否则"写到哪"和"能读到哪"会各改一处而悄悄错开。P5 起两边都是
+# user_download_root(当前身份) —— 写到别人的目录里就等于把文件送给别人。
 
 
 @tool
@@ -234,14 +236,20 @@ def _write_to_sandbox_or_local(filename: str, content: str, title: str, format_n
         except Exception as e:
             agent_logger.warning(f"Sandbox write failed ({e}), falling back to local")
 
-    # 回退：写入本地
-    LOCAL_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    file_path = safe_child(filename)
+    # 回退：写入本地 —— 当前身份自己的下载目录
+    root = user_download_root(get_current_user_id())
+    if root is None:
+        return "当前请求的身份不可用，已拒绝写入下载目录"
+    root.mkdir(parents=True, exist_ok=True)
+    file_path = safe_child(filename, root)
     if file_path is None:
-        return f"文件名不合法，只能落到下载目录内的纯文件名: {filename}"
+        return f"文件名不合法，只能落到当前用户下载目录内的纯文件名: {filename}"
     file_path.write_text(content, encoding="utf-8")
     file_size = file_path.stat().st_size
-    download_url = f"http://localhost:8000/api/download/{file_path.name}"
+    # 相对 URL：前端与后端同源（Next rewrite 到 127.0.0.1:8000），写死 host 反而
+    # 每次先吃一次 ::1 的失败连接（实测 localhost 优先解析到 IPv6），而且把端口
+    # 写死在消息里会让换端口的部署全部拿到死链。
+    download_url = f"/api/download/{file_path.name}"
 
     agent_logger.info(f"Document generated locally: {file_path.name} ({file_size} bytes)")
     return (

@@ -10,16 +10,17 @@ from contextlib import asynccontextmanager, suppress
 # 确保项目根目录在 path 中
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from .api.chat import router as chat_router
 from .api.citations import router as citations_router
 from .api.history import router as history_router
+from .auth import require_identity
 from .web_config import close_mongo_client
 from .openapi_contract import install_contract
-from ..agent.download_paths import DOWNLOAD_DIR, safe_child
+from ..agent.download_paths import DOWNLOAD_DIR, safe_child, user_download_root
 from ..agent.log_utils import web_logger
 from ..agent.backends.sandbox_manager import sandbox_manager
 from ..agent.config import SANDBOX_MAINTENANCE_INTERVAL_SECONDS
@@ -125,17 +126,34 @@ def install_contract_on_openapi(target: FastAPI) -> None:
 # 文件下载目录（图表等生成文件）。根目录与文件名净化规则都在 download_paths 里，
 # 因为三个写入点（document_generator / download_sandbox_file 两条分支）必须和这个
 # 读取点用同一套规则 —— 少一处就等于给那一处留洞。
+# 这里 mkdir 的是**总根** `data/downloads`：它本身不属于任何人，读写用的
+# 都是 `user_download_root()` 算出来的 `{user_id}` 子目录（P5）。
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @app.get("/api/download/{filename}")
-async def download_file(filename: str):
+async def download_file(filename: str, user_id: str = Depends(require_identity)):
     """提供生成文件（图表PNG等）的HTTP下载。
 
-    只允许下载根下的一个纯文件名。非法形态与"文件不存在"一律返回 404，
-    不要用 400 去区分 —— 那等于告诉探测者哪种写法是能过的。
+    **归属（P5 / B 档）**：根由服务端身份算出来 —— `data/downloads/{user_id}/`，
+    文件名只在那一个目录里找。A 即使知道 B 的真实文件名也拿不到，因为那个名字
+    在 A 的根下不存在。"目录即归属"的代价是这个判断不需要新错误码：
+    跨身份命中不了文件，于是与"文件不存在"、"文件名形态非法"共用同一个 404，
+    延续 P1 定下的口径（用 403 区分等于替枚举者确认"B 的文件确实存在"）。
+
+    两条与身份有关的实测事实，留在这里免得下次有人以为是 bug：
+
+    1. 返回 `FileResponse` 的路由**拿不到依赖注入里 Set-Cookie 的响应头**
+       （fastapi 0.143.0 实测：`isinstance(raw_response, Response)` 那一支不会合并
+       `sub_response.headers`；同一份代码返回 dict 时 cookie 正常带上）。
+       所以**全新访客**打这条路由时，服务端为本次请求签的身份不会被浏览器记住。
+       实际不影响归属判定 —— 根仍然按本次解析出的身份来拼 —— 也不影响真实用户：
+       页面加载时 `/api/history` 已经把 cookie 带回来了，下载链接永远在之后点击。
+    2. 正因为第 1 条，本函数**不**再自己调 `resolve_identity` 去补 cookie：
+       那样会对同一个请求签两次身份，两次结果还不是同一个用户。
     """
-    file_path = safe_child(filename)
+    root = user_download_root(user_id)
+    file_path = safe_child(filename, root) if root is not None else None
     if file_path is None or not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
     return FileResponse(
@@ -163,8 +181,9 @@ if __name__ == "__main__":
     import uvicorn
     # 只绑 IPv4 回环。历史注：P1 之前这条注释写的是"/api/history 与 /api/download 尚无鉴权"，
     # 前半句现在不成立了（/api/history 与 /api/chat 走服务端签发的 session cookie），
-    # 但**绑回环仍然不是鉴权**：/api/download 至今是公开档（归属是待办，见契约清单的 reason），
-    # 而"谁能连上 8000 谁就能领一个身份"这个零登录前提本身就靠回环兜着。
+    # 后半句从 P5 起也不成立了（/api/download 按身份限根，见上面的 download_file）。
+    # 但**绑回环仍然不是鉴权**：零登录 UX 下"谁能连上 8000 谁就能领一个身份"这件事
+    # 本身就靠回环兜着，而绕过 agent 直连 MCP(9000) 的调用至今不经审批。
     # 前端 next.config.ts 的 rewrite 目标本来就是 127.0.0.1:8000。
     # 本机交付不需要公网/局域网访问；跨机联调请临时改回并自行补鉴权，不要直接暴露。
     uvicorn.run(app, host="127.0.0.1", port=8000)

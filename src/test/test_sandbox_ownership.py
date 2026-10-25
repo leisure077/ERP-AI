@@ -8,7 +8,10 @@
 2. **沙箱不可用时的宿主机读取**。旧分支是 `Path(remote_path).exists()` +
    `shutil.copy2`，而 `remote_path` 是模型给的字符串 —— 于是一条 `/etc/passwd`
    或 `../../.env` 就能把宿主机任意文件变成一个 HTTP 下载链接。现在读取必须
-   钉在一个回退根内（`download_paths.LOCAL_FALLBACK_DIR`）。
+   钉在一个回退根内。P2 时那个根是扁平的 `LOCAL_FALLBACK_DIR`；P5 把下载根改成
+   `data/downloads/{user_id}/` 之后，回退根跟着身份下沉（不沉的话总根里就是
+   所有用户的目录，等于新开一个跨用户读取面），本文件里 `self.fallback_root`
+   因此是"当前这个身份自己的目录"。
 3. **单引号闭合**。`execute()` 走 `bash -c`，而路径以前是 f-string 直接插进
    `cat '<path>'` 里：路径里带一个单引号就能把后半句变成命令。
 4. **base64 读撑不过 73KB**。以前 `read_file_bytes` 用 `base64 '<path>'`，输出被
@@ -20,6 +23,13 @@
 
 靶子一律是测试自己写的 canary，不拿 `.env` 之类的真实敏感文件做例子：要钉的是
 "越不出根"这件事，靶子里有什么内容与安全结论无关，没必要把可用攻击路径写进 Git。
+
+P5（2026-10-25）改动带来的适配：根从常量变成"按身份算出来的"，所以
+- patch 的对象从 `LOCAL_FALLBACK_DIR`（已删除）换成**总根** `DOWNLOAD_DIR`；
+  `user_download_root` 在调用时读它，因此一处 patch 同时换掉写入根与回退根；
+- 落点必须说清是**谁**的目录，`fresh_target(user_id, name)` 从此带身份参数
+  （原来 `DOWNLOAD_DIR / name` 那个写法本身就是要被修掉的扁平根）；
+- 归属语义（A 拿不到 B）本身归 `test_download_ownership.py`，本文件继续守 P2 那四件。
 """
 from __future__ import annotations
 
@@ -41,7 +51,7 @@ from src.agent import download_paths
 from src.agent.backends import sandbox_holder
 from src.agent.backends.custom_opensandbox import CustomOpenSandbox
 from src.agent.backends.sandbox_holder import DEFAULT_USER_ID, set_sandbox
-from src.agent.download_paths import DOWNLOAD_DIR, safe_local_source
+from src.agent.download_paths import safe_local_source
 from src.agent.tools import download_sandbox_file as dsf
 from src.agent.tools.download_sandbox_file import download_sandbox_file, list_sandbox_files
 
@@ -94,29 +104,33 @@ def _patch_attr(obj, name: str, value):
 
 
 class SandboxOwnershipTestCase(unittest.TestCase):
-    """公共脚手架：请求上下文、注册表、回退根、以及"绝不允许连 Docker"。"""
+    """公共脚手架：请求上下文、注册表、per-user 回退根、以及"绝不允许连 Docker"。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.fallback_root = Path(self.tmp.name) / "fallback"
-        self.fallback_root.mkdir()
+        # P5 之后"根"是算出来的：写入根、本地回退根、HTTP 读取根都等于 `总根/{user_id}`。
+        # 所以这里 patch 的是**总根**，一个 patch 带动三处，测试里不会有"落到仓库
+        # data/downloads"的残留。`user_download_root` 在调用时读模块全局，这点必须保住
+        # （P2 时 `safe_child` 的根是 def 期绑定的默认参数，patch 模块变量不生效，
+        # 结果写入永远打在真实下载目录上 —— 那条坑现在由"root 变必填参数"堵死）。
+        self.download_root = (Path(self.tmp.name) / "data" / "downloads").resolve()
+        self.addCleanup(_patch_attr(download_paths, "DOWNLOAD_DIR", self.download_root).stop)
 
         # 确保 ContextVar 为空：_current_sandbox 必须走"按 user_id 查注册表"那条路，
         # 而不是继承上一个测试留下的请求绑定。
         token = sandbox_holder._request_sandbox.set(None)
         self.addCleanup(sandbox_holder._request_sandbox.reset, token)
 
-        # safe_local_source 在**调用时**读模块全局，patch 模块属性即可；
-        # 注意 safe_child 的 root 是 def 期绑定的默认参数，patch 它不会生效，
-        # 所以下载写入始终落在真实的 DOWNLOAD_DIR，逐个测试自己清理。
-        self.addCleanup(_patch_attr(download_paths, "LOCAL_FALLBACK_DIR", self.fallback_root).stop)
-
         # 旧实现走 docker SDK 扫容器。把入口换成会炸的 Mock：任何残留的扫描
         # 都会立刻可见，而不是悄悄读到宿主机上真跑着的容器。
         boom = mock.Mock(side_effect=AssertionError("不该由下载工具连接 Docker"))
         self.docker_from_env = boom
         self.addCleanup(mock.patch("docker.from_env", boom).start().stop)
+
+    def root_for(self, user_id: str) -> Path:
+        """某个身份在**当前 tmp 总根**下的目录（与 `user_download_root` 同一个算法）。"""
+        return self.download_root / user_id
 
     def register(self, user_id: str, sandbox) -> None:
         set_sandbox(sandbox, user_id=user_id)
@@ -125,8 +139,10 @@ class SandboxOwnershipTestCase(unittest.TestCase):
     def as_user(self, user_id: str):
         return mock.patch.object(dsf, "get_current_user_id", return_value=user_id)
 
-    def fresh_target(self, name: str) -> Path:
-        target = DOWNLOAD_DIR / name
+    def fresh_target(self, user_id: str, name: str) -> Path:
+        """该身份目录里的一个落点。身份参数是**必填**的：P5 之后没有"公共下载目录"，
+        一个不指定身份的 target 只能意味着测试在验一个已经不存在的扁平根。"""
+        target = self.root_for(user_id) / name
         target.unlink(missing_ok=True)
         self.addCleanup(target.unlink, missing_ok=True)
         return target
@@ -191,7 +207,7 @@ class TestSandboxOwnership(SandboxOwnershipTestCase):
         self.register("user-other", other)
 
         name = "zz_p2_own_sandbox.csv"
-        target = self.fresh_target(name)
+        target = self.fresh_target("user-mine", name)
 
         with self.as_user("user-mine"):
             out = download_sandbox_file.invoke(
@@ -220,13 +236,18 @@ class TestSandboxOwnership(SandboxOwnershipTestCase):
         boom.add("/workspace/payload.txt", b"ignored")
         self.register("user-boom", boom)
 
-        # 回退根里真放一个同名文件：一旦代码降级走那条分支，它就会被复制进下载目录
-        (self.fallback_root / "payload.txt").write_bytes(b"HOST-FILE")
-        target = self.fresh_target("payload.txt")
+        # 回退根（= user-boom 自己的目录）里真放一个**同名**文件：一旦代码降级走那条
+        # 分支，它就会被复制过来。P5 之后写入根与回退根是同一个目录，所以落点文件名
+        # 必须和靶子分开，否则"复制过来了"和"靶子本来就在"这两种情况长得一样。
+        own = self.root_for("user-boom")
+        own.mkdir(parents=True, exist_ok=True)
+        (own / "payload.txt").write_bytes(b"HOST-FILE")
+        target = self.fresh_target("user-boom", "zz_out_of_failure.txt")
 
         with self.as_user("user-boom"):
             out = download_sandbox_file.invoke(
-                {"remote_path": "/workspace/payload.txt", "filename": "payload.txt"}
+                {"remote_path": "/workspace/payload.txt",
+                 "filename": "zz_out_of_failure.txt"}
             )
 
         self.assertIn("从沙箱读取失败", out)
@@ -240,7 +261,7 @@ class TestSandboxOwnership(SandboxOwnershipTestCase):
         self.register("user-mine", mine)
 
         name = "zz_p2_big_chart.png"
-        target = self.fresh_target(name)
+        target = self.fresh_target("user-mine", name)
         with self.as_user("user-mine"):
             out = download_sandbox_file.invoke(
                 {"remote_path": "/workspace/chart.png", "filename": name}
@@ -260,7 +281,13 @@ class TestSandboxOwnership(SandboxOwnershipTestCase):
                 {"remote_path": "/workspace/out.csv", "filename": "../zz_escape.csv"}
             )
         self.assertIn("文件名不合法", out)
-        self.assertFalse((DOWNLOAD_DIR.parent / "zz_escape.csv").exists())
+        # P5 之后"越出去"的第一步是**总根**（所有用户的目录都挂在它下面），
+        # 所以这里查的是 download_root 而不是它的上一级 —— 逃逸一旦成功，
+        # 文件就落在别人的目录旁边，链接还能被本人取走。
+        self.assertFalse((self.download_root / "zz_escape.csv").exists(),
+                         "越出身份目录的文件被落在了总根里")
+        self.assertFalse(list(Path(self.tmp.name).rglob("zz_escape.csv")),
+                         "整个临时树里都搜到了这个文件名：逃逸其实成功了")
 
     def test_list_sandbox_files_only_own_and_quoted(self):
         mine = ProbeSandbox("mine")
@@ -280,13 +307,27 @@ class TestSandboxOwnership(SandboxOwnershipTestCase):
 
 
 class TestLocalFallbackRoot(SandboxOwnershipTestCase):
-    """沙箱不可用时的宿主机读取，必须越不出回退根。"""
+    """沙箱不可用时的宿主机读取，必须越不出**当前身份自己的**回退根。
+
+    P5 之后回退根不是运维常量而是 `download_root/{user_id}`，所以这里的靶子分两种，
+    两种都要拒：
+    - `self.outside`：在总根之外（P2 当初挡的就是这一类）；
+    - `self.neighbour`：在总根**之内**、别人的目录里（P5 换根之后新出现的一类，
+      回退根不跟着下沉它就变成越权）。跨用户语义本身由
+      `test_download_ownership.py` 守，这里只钉"回退根 = 自己的目录"这一条判据。
+    """
 
     def setUp(self):
         super().setUp()
+        self.uid = "user-local"
+        self.fallback_root = self.root_for(self.uid)
+        self.fallback_root.mkdir(parents=True, exist_ok=True)
         self.outside = Path(self.tmp.name) / "outside"
         self.outside.mkdir()
         (self.outside / "canary.txt").write_text("OUTSIDE-CANARY", encoding="utf-8")
+        self.neighbour = self.root_for("user-neighbour")
+        self.neighbour.mkdir(parents=True, exist_ok=True)
+        (self.neighbour / "ledger.csv").write_text("NEIGHBOUR-DATA", encoding="utf-8")
         (self.fallback_root / "ok.txt").write_text("inside", encoding="utf-8")
         (self.fallback_root / "sub").mkdir()
 
@@ -299,6 +340,8 @@ class TestLocalFallbackRoot(SandboxOwnershipTestCase):
         bad = [
             "../outside/canary.txt",
             str(self.outside / "canary.txt"),
+            "../user-neighbour/ledger.csv",
+            str(self.neighbour / "ledger.csv"),
             "..\\..\\windows\\win.ini",
             "/etc/passwd",
             "C:\\Windows\\win.ini",
@@ -331,8 +374,8 @@ class TestLocalFallbackRoot(SandboxOwnershipTestCase):
         self.assertIsNone(safe_local_source(str(link.relative_to(self.fallback_root)), root=self.fallback_root))
 
     def test_tool_refuses_canary_outside_root(self):
-        target = self.fresh_target("zz_p2_canary.txt")
-        with self.as_user("user-none"):
+        target = self.fresh_target(self.uid, "zz_p2_canary.txt")
+        with self.as_user(self.uid):
             out = download_sandbox_file.invoke(
                 {
                     "remote_path": str(self.outside / "canary.txt"),
@@ -343,8 +386,8 @@ class TestLocalFallbackRoot(SandboxOwnershipTestCase):
         self.assertFalse(target.exists(), "回退根之外的文件被复制进了下载目录")
 
     def test_tool_refuses_relative_escape(self):
-        target = self.fresh_target("zz_p2_escape.txt")
-        with self.as_user("user-none"):
+        target = self.fresh_target(self.uid, "zz_p2_escape.txt")
+        with self.as_user(self.uid):
             out = download_sandbox_file.invoke(
                 {"remote_path": "../outside/canary.txt", "filename": "zz_p2_escape.txt"}
             )
@@ -353,18 +396,19 @@ class TestLocalFallbackRoot(SandboxOwnershipTestCase):
 
     def test_tool_can_read_file_inside_root(self):
         """防越界不等于把功能关掉：根内的文件仍要能取到。"""
-        target = self.fresh_target("zz_p2_local.txt")
-        with self.as_user("user-none"):
+        target = self.fresh_target(self.uid, "zz_p2_local.txt")
+        with self.as_user(self.uid):
             out = download_sandbox_file.invoke({"remote_path": "ok.txt", "filename": "zz_p2_local.txt"})
         self.assertIn("✅ 文件已下载", out)
         self.assertEqual(target.read_bytes(), b"inside")
 
     def test_refusal_message_names_the_root(self):
         """拒绝消息要说清根在哪，否则模型只能猜路径反复试。"""
-        with self.as_user("user-none"):
+        with self.as_user(self.uid):
             out = download_sandbox_file.invoke({"remote_path": "/etc/passwd"})
         self.assertIn("文件下载失败", out)
-        self.assertIn(str(self.fallback_root), out)
+        # 报的是**本人**的目录（P5 的口径）；报总根等于把所有用户的路径名教给模型。
+        self.assertIn(str(self.fallback_root.resolve()), out)
 
 
 class TestShellQuoting(unittest.TestCase):

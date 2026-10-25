@@ -31,6 +31,10 @@ out/
 next-env.d.ts
 
 # ============ 生成文件 / 下载目录 ============
+# P5 起下载根在源码树外的运行期目录，按用户身份分段：data/downloads/{user_id}/
+data/downloads/
+# P5 之前的旧根（src/download）。目录里从来没有被跟踪过任何文件（git ls-files 为空），
+# 保留这一行是为了：万一有人本地还留着那个目录、或者旧分支又写了进去，也不会误进版本库。
 src/download/
 
 # 种子数据由 adapters/seed_data.py 在内存中确定性生成，无落盘产物。

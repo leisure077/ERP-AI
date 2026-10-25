@@ -15,8 +15,13 @@
 那是 UX 变更，不是契约变更，本轮明确不做。
 
 **档位**（一个路由只能属于一档）：
-- `OWNER`：私有 + 校验 thread 归属。拒绝 = 404。身份可由 `Depends(require_thread_member)`
+- `OWNER`：私有 + 校验 **thread 归属**。拒绝 = 404。身份可由 `Depends(require_thread_member)`
   提供，也可以是流式路由的手动 `resolve_identity`（见下）。
+- `OWNER_PATH`：私有 + 校验**资源归属，但资源不是会话**（P5 的下载文件：归属由所在目录
+  `data/downloads/{user_id}/` 决定，URL 里不带身份 id）。拒绝 = 404。
+  这一档单独存在而不是把 `OWNER` 的要求放松成 `require_identity`：放松会让
+  "归属校验被降级成只认证"那条交叉校验规则（依赖图侧最有牙的一条）失去判据 ——
+  按会话归属的路由降级成"只要是个身份就放行"是真实的越权，必须仍然能报出来。
 - `AUTH_ONLY`：私有 + 只认证不做归属（业务主数据、归档计数、会话列表）。无拒绝码。
 - `PUBLIC`：故意不认证，必须在 `reason` 里写清为什么可以这样。
 
@@ -41,14 +46,25 @@ from ..agent.env_utils import get_env
 SECURITY_SCHEME_NAME = "erp_session_cookie"
 
 OWNER = "owner"
+OWNER_PATH = "owner_path"
 AUTH_ONLY = "auth_only"
 PUBLIC = "public"
 
 #: 私有档位（守卫用它判断"这一档必须挂 security"）
-PRIVATE_STATES = (OWNER, AUTH_ONLY)
+PRIVATE_STATES = (OWNER, OWNER_PATH, AUTH_ONLY)
 
 #: 归属校验的唯一拒绝码。403/401 都不在这里：见模块头。
 OWNER_REJECTION = "404"
+
+#: 各私有档位在**代码依赖图**里应当出现的身份函数名。
+#: OWNER 与 OWNER_PATH 的区分就是这一行：按会话归属必须校验 thread，
+#: 按路径归属只校验身份、根由身份算出来。把 OWNER 的要求泛化成 `require_identity`
+#: 会让"归属被悄悄降级成只认证"那条规则失去判据，所以两个档位各自点名。
+EXPECTED_DEPENDENCY = {
+    OWNER: "require_thread_member",
+    OWNER_PATH: "require_identity",
+    AUTH_ONLY: "require_identity",
+}
 
 
 @dataclass(frozen=True)
@@ -109,9 +125,14 @@ _CONTRACT_ENTRIES = [
     # ---- 故意公开 ----
     _c("GET", "/", PUBLIC, auth_via="none", reason="服务名与版本的探活页，无数据"),
     _c("GET", "/health", PUBLIC, auth_via="none", reason="部署探针，只回 {status: ok}"),
-    _c("GET", "/api/download/{filename}", PUBLIC, auth_via="none",
-       reason="待办：B 档归属（按用户分子目录 + 下载时校验 owner）。当前只有 P0 的"
-              "路径穿越双保险，文件本身不记 owner，见 docs/AUTH_DESIGN.md 第 8 节"),
+
+    # ---- 按路径归属（资源不是会话）----
+    _c("GET", "/api/download/{filename}", OWNER_PATH,
+       rejections=(OWNER_REJECTION,), auth_via="depends",
+       reason="归属由目录决定：Depends(require_identity) 拿服务端身份，根是 "
+              "data/downloads/{user_id}/，文件名只在该根内解析。别人的文件名在本人的根里"
+              "不存在 → 与「文件不存在」共用 404，不用 403 去确认它存在。"
+              "URL 里不含身份 id（见 docs/AUTH_DESIGN.md 9.2 决策一）"),
 ]
 
 #: 单一清单。新增路由必须在这里登记，否则 `test_openapi_contract.py` 直接红 ——
