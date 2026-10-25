@@ -3,8 +3,8 @@
 日期：2026-10-23 · 范围：`/api/history` IDOR 与未认证删除、`/api/citations`、`/api/download` 路径穿越、
 `web_fetch` / `install_skill` SSRF、CORS。
 本稿只做取证与方案选择，所有数字来自本轮实测。
-**决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2 已实施（6.1）、P2.5 已实施（6.2）；
-**P3 设计稿见第 7 节（未实施）**；P4 待出稿。
+**决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2 已实施（6.1）、P2.5 已实施（6.2）、
+**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**。
 文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
 `src/test/test_download_traversal.py` 里，文档只写结论与成因。
 
@@ -71,7 +71,7 @@ GET /health  Origin: http://evil.example.com
 **一旦本稿第 2 节引入 session cookie，这一行就立刻变成"任意网站可带着用户凭据打本机 API"。**
 所以 CORS 不是收尾美化项，它是 session 方案的**前置条件**。
 
-### 1.3 OpenAPI 层面：11 个路由，0 个安全要求
+### 1.3 OpenAPI 层面：11 个路由，0 个安全要求 → **已由 P4 收口（第 8 节）**
 
 实测 `app.openapi()`：顶层 `security` 无、`components.securitySchemes` 无，11 条路由声明的响应码
 全部只有 `['200','422']` —— 没有任何一条路由在契约层面考虑过 401/403。除 `/health`、`/` 之外，
@@ -298,10 +298,10 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P2** | `download_sandbox_file` / `list_sandbox_files` 改用 `get_sandbox()`；本地回退限定根；`shlex.quote` | 跨用户容器读，依赖 P1 的可信 `user_id` 才有意义 | 1 文件 + 测试 |
 | **P2.5** | ✅ 已完成：身份分配策略收口 —— 废除"首访自动采纳无主会话"、旧数据一次性迁进 `local_archive` 归档桶 + 空侧栏显式认领按钮、`auth_sessions` 签发前回收过期行、前端 `page.tsx` 轮询改成"只在流结束时刷新 + 失败退避"。细节见 6.2 | 它改的是 P1 留下的**分配策略**，不是新的授权面；和 P2 混在一个提交里会让"沙箱归属"与"身份归属"两件事在回滚时拆不开 | 后端 3 源文件 + 3 测试文件；前端 8 文件（含新脚本 `check-history.mjs`） |
 | **P3** | ✅ 已完成：`net_guard.safe_get` 逐跳校验 + `install_skill` GitHub 四主机白名单 + 三层体积预算 + 类型白名单 + zip-slip（签名优先、整包拒绝、回拷再判）+ 15 个插值全部 `shlex.quote`。细节、六处由测试与真机冒烟暴露的补防线/补功能与全部红绿数字见 7.5 回填表与 **7.8** | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 的多段变体 + 测试 **88 项**（38/28/22），全量 376 → **464** |
-| **P4** | OpenAPI 契约守卫（私有路由必须声明 401/403 且存在 securityScheme）；可选 `X-Service-Key`；MCP token 决策记录 | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 测试 1 文件 |
+| **P4** | ✅ 已完成：OpenAPI 契约守卫。**口径按实测改了** —— 不声明真实不存在的 401/403，而是声明**真实的 404** + `components.securitySchemes`（`apiKey` / `in: cookie`）；识别方式是"显式清单为真相 + 依赖图/AST 交叉校验"（两条流式路由的身份在函数体里，机器识别不到）。设计、四项决策、七处反向改代码与 29 次对照见 **第 8 节** | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 新模块 1 个（`openapi_contract.py`）+ `web_main.py` 一次接线 + 测试 **48 项**，全量 464 → **512** |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
-P2 之后 336 项，P2.5 之后 **365 项**）
+P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 **512 项**）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -334,7 +334,7 @@ P2 之后 336 项，P2.5 之后 **365 项**）
 | P2 沙箱归属接线（`get_sandbox()` 取代扫容器）+ 本地回退限定根 + `shlex.quote` | **已完成**（新增 25 项测试；全量 336 项 + 记忆层 34 项通过；另在真容器上做过 before/after 对照，见 6.1） | 本次提交，与 P0/P1 分开 |
 | P2.5 身份分配收口（废自动抢占 + 本机归档显式认领 + 签发前回收过期行 + 前端轮询收口） | **已完成**（新增 29 项：`test_identity_allocation` 28 + `test_thread_ownership` 1；全量 365 项 + 记忆层 34 项 + 前端 `check:history` 45 项通过；真浏览器与 curl 双路复验，见 6.2） | `6f55883`（后端）+ `be79425`（前端），与 P0/P1/P2 分开 |
 | P3 SSRF（`safe_get` 逐跳校验 + GitHub 主机白名单 + 三层体积预算 + 类型白名单 + zip slip + `shlex.quote`） | **已完成**（新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22；全量 **464** 项 + 记忆层 34 项通过；33 次反向对照（7.5 回填表 32 行，其中 B8 一行是两条）全数有归属，见 7.5 回填表；六处由测试与真机冒烟暴露的补防线/补功能见 7.8） | `2821d54`；分支 bug 单列在 `c0ebe01` |
-| P4 契约守卫（私有路由必须声明 401/403 + 存在 securityScheme） | 待做 | — |
+| P4 契约守卫（**口径改为声明真实的 404 + `in: cookie` 的 securityScheme**，不是 401/403；显式清单为真相、依赖图/AST 交叉校验） | **已完成**（新增 48 项：正向 28 + 进程内反向对照 20；全量 **512** 项通过；另做 9 轮**落盘**反向对照（改真文件→跑守卫→按字节还原），每轮红 1–11 条且逐条能指认是哪道防线；`TestClient` 实测 `/openapi.json` 带 1 个 scheme、10 条 security、6 条 404；七处由测试与对照暴露、反过来改代码/改测试的问题见 8.3） | 本次提交，与 P0/P1/P2/P2.5/P3 分开 |
 | 部署边界：`erp-mongodb` 端口映射 | **已改**：`127.0.0.1:27017:27017`，`netstat` 复核只剩 IPv4 回环；数据在命名卷 `erp-mongo-data` 里，重建只动容器（见 1.7） | 本次环境操作 |
 | 部署边界：前端 dev server 监听地址 | **已改**：`npm run dev` 现在是 `next dev -H 127.0.0.1`。此前 `next dev` 不带 `-H` 时监听 `0.0.0.0:3000`，同网段设备可经同源 rewrite 打到 `127.0.0.1:8000` 的 `/api/*` 并**领到一个身份**（第 5 节第 1 条的前提被架空）。改完 `netstat` 只剩 `127.0.0.1:3000`，localhost 与 127.0.0.1 两条访问均 200 | `npm run dev` 脚本 |
 
@@ -915,8 +915,144 @@ P3 能收紧的是**谁能把包装进来**（主机白名单 + 逐跳校验）�
 - `src/skills/main/skill-management/download_skill.py` 里仍有 `zf.extractall` 与文档里的 `curl … | bash`。
   它是**跑在容器内**的 skill 脚本，不在 P3 的宿主出口面上，所以本轮没动它；但它确实是同一形态的洞，
   归属沙箱侧加固那一轮；
-- P4 OpenAPI 契约守卫未动工（私有路由声明 401/403 + securityScheme 存在性）；
+- ~~P4 OpenAPI 契约守卫未动工（私有路由声明 401/403 + securityScheme 存在性）~~ → **已做（第 8 节）**；
+  但口径改了：声明的是**真实存在的 404**，不是 401/403，理由见 8.1；
 - 下载根目录仍在源码树内、未做 per-user 子目录；`read_file` 的文本截断仍然是静默的。
+
+---
+
+## 8. P4 OpenAPI 契约守卫（2026-10-25 定口径，同日实施）
+
+### 8.0 这一轮要卡的是什么
+
+前三轮把身份、归属、认领**做对了**，但"对"只存在于代码里：契约（`/openapi.json`）是客户端、
+Swagger 审查、以及"半年后接手的人"实际读到的那份说明书。如果契约上私有接口和公开接口长得一模一样，
+那么"新加一条接口忘了要身份"这件事**没有任何自动化会吭声** —— 这正是 1.3 节当初记录的现状。
+P4 的目标就是把"私有路由必须在契约里说自己是私有"变成一个会红的卡点。
+
+**P4 之前的实测基线**（`get_openapi(app.routes)` 原始产物，`.tmp` 探针脚本取证）：
+
+| 口径 | 数值 |
+|---|---|
+| OpenAPI 里的操作数 | **13**（P1/P2/P2.5 期间路由增加了，故 1.3 节的 11 条是当时快照，不改写它） |
+| 顶层 `security` | 无 |
+| `components.securitySchemes` | **无** |
+| 声明的响应码分布 | `{200: 13, 422: 9}` —— 没有任何非 200 的业务拒绝码 |
+| 清单里带身份依赖的私有路由 | 8 条走 `Depends`；**2 条流式路由在函数体里手动认身份，契约与依赖图都看不见** |
+
+**P4 之后同一份文档**：`securitySchemes` 有 1 个（`erp_session_cookie`，`type: apiKey`、`in: cookie`）、
+10 条路由挂着 `security`、6 条声明 `404`，响应码分布 `{200: 13, 404: 6, 422: 9}`。
+
+### 8.1 四个口径决策（用户 2026-10-25 确认，每项都配了实测数字）
+
+| 问题 | 选定 | 为什么 |
+|---|---|---|
+| 拒绝码写什么 | **声明真实拒绝码 404**，不写 401/403 | 第 4 节原话是"私有路由必须声明 401/403"，实测**那条代码路径不存在**：零登录 UX 下 `resolve_identity` 无 cookie 就签新身份、永不拒绝（有专门一条用例 `test_resolve_identity_never_raises_a_rejection` 钉住这个事实）；归属失败在 P1 定成 404，因为 403 等于告诉枚举者"这个 thread_id 存在"。写 401 会造出一份**说谎的契约**，还会让守卫变成"声明与代码谁都不信谁" |
+| 私有路由怎么识别 | **显式清单为真相 + 依赖图/AST 交叉校验** | 两条流式路由（`POST /api/chat/stream`、`POST /api/chat/{thread_id}/resume`）的身份在函数体里 `resolve_identity`，`route.dependant` 里没有 `Depends`、OpenAPI 里也看不见；纯自动识别会把它们**静默判成公开**。所以清单必须是真相，机器可读的那两路只负责"清单是不是在撒谎" |
+| `GET /api/download/{filename}` 归档 | **标 PUBLIC，但 `reason` 必须写"待办：B 档归属"** | 本轮按已确认口径不给它加半吊子身份（三个写入点都不记 owner，加了也是假归属）。但"公开"不能变成既成事实，所以有一条用例专门断言 reason 里必须同时出现"待办"和"归属" |
+| 严格模式开关 | **本轮不做** | 不做 `ERP_REQUIRE_SESSION`。要 401 变成真实可达，得先改 UX（无有效 cookie 就拒），那是另一个决策 |
+
+### 8.2 设计：三方核对，两条产物各有归属
+
+```
+ROUTE_CONTRACT（人工清单，13 条）
+   ├── 核对 → app.openapi() 的最终产物        ← 真实出口，走 web_main 的接线
+   ├── 核对 → guarded_spec()（显式注入产物）   ← 清单侧对照用的可控副本
+   └── 核对 → route.dependant + 源码 AST       ← 代码实际做了什么
+```
+
+实现落在三处：`src/api_view/openapi_contract.py`（清单 + 注入 + 安装，唯一写出口）、
+`src/api_view/web_main.py`（一次接线）、`src/test/test_openapi_contract.py`（守卫）。
+守卫把规则写成**纯函数**（`contract_inconsistencies` / `spec_inconsistencies` /
+`dependency_inconsistencies`，返回人话违例列表），绿灯用例与反向对照调同一份规则 ——
+沿用 P3 的教训：只断言"抛了某个异常"或"有违例"会掩盖**是哪条规则炸的**。
+
+### 8.3 实施期间由测试与对照暴露、进而反过来改代码/改测试的七处
+
+1. **"逐路由改写"根本装不上**（第一版实现启动即 `RuntimeError: 13 条路由在 app 上找不到`）：
+   实测 fastapi 0.143.0 / starlette 1.7.0 下 `app.include_router()` **不摊平** `app.routes`，
+   那里躺着一个没有 `path` 的 `_IncludedRouter` 占位对象；而 `/`、`/health` 这三条 `@app.get`
+   定义在 include 之后。改成对**已生成的 spec** 做注入后，既与定义顺序无关，又能用
+   "清单键集合 == 文档私有键集合"这种双向相等同时抓到**漏登记**和**幽灵条目**。
+2. **method 大小写错位让交叉校验空过了整整一轮**：`route.methods` 是大写 `{'DELETE'}`，
+   OpenAPI 的 operation 键是小写 `delete`。最初两处共用一个小写的 `HTTP_METHODS`，于是
+   `if method in HTTP_METHODS` 对 APIRoute 永远为假 —— 摊平出 17 条、比对表却是 0 条，
+   **所有依赖图用例全绿**。现在拆成 `OPENAPI_METHODS` / `ROUTE_METHODS` 两个常量，
+   并由 `test_expansion_actually_found_the_routes` 断言"摊平确实找到了 17 条、比对表非空"
+   —— 这条不钉住，守卫失效是**静默的**。
+3. **`get_openapi` 不是 `FastAPI` 的方法**（`type(app).get_openapi` AttributeError），
+   它是 `fastapi.openapi.utils` 的模块级关键字参数函数。
+4. **"按签名 + `hasattr` 自动派生参数"会产假基线**：`app.webhooks` 存在但它是 `APIRouter`，
+   透传进去在 fastapi 内部炸成 `TypeError: 'APIRouter' object is not iterable`；
+   `external_docs` 在签名里而 `app` 上根本没有；`tags` 存成了 `app.openapi_tags`。
+   现在用**实测过的显式透传清单** + 一条"签名新增必填参数就 AssertionError"的守卫：
+   漏传必填项会响亮失败，不可能静默产出一份缺字段的基线。
+5. **落盘对照 C1 证明"合成 spec"会吞掉接线这个前提**：把 `web_main` 的接线断掉后，
+   核心的"产物 ↔ 清单"核对照样绿（因为 `guarded_spec()` 自己显式注入了一遍），
+   只红两条元测试。补了 `test_installed_openapi_output_matches_contract`，
+   让**真实出口**与**清单侧对照**各自有归属，两份产物不能互相替代。
+6. **两条对照测试原来靠环境状态而不是靠规则**（用 `ERP_CONTRACT_AUTH_STATES=0` 跑 C9 时发现）：
+   `test_control_ghost_entry_also_breaks_injection` 红的原因是"开关关着所以没抛 KeyError"，
+   而 `test_injection_is_idempotent` 在同一环境下**假绿**（注入提前返回，两次当然相等）。
+   两处都补了显式 `patch(auth_states_enabled, True)`，红绿只由规则决定。
+7. **`patched_entries(...)[12]` 这种硬下标是假归属**：C8（清单里删一条）让它抛
+   `IndexError: list index out of range` —— 红是红了，指的却是"对照脚本越界"。改成按 path 取。
+
+另外更正一处我对用户说错的数字：归属路由是 **6 条**，不是"7 条"（第 2 节问题一里的第 7 条是
+`/api/download`，实现未跟上，本轮如实标 PUBLIC）。这个分布现在有 `test_owner_routes_are_six_auth_only_four_public_three` 钉着。
+
+### 8.4 反向对照：29 次，逐条有归属
+
+**进程内 20 次**（`TestReverseControlsInProcess`，全部断言违例**计数**并 `assertIn` 违例文案，
+所以"红"能指认出是哪条规则炸的）：拆 404、塞假 401、公开路由没 reason、清单写重、
+OWNER→AUTH_ONLY、AUTH_ONLY→OWNER 却不带 404、注入关掉回到基线（**17 条违例 =
+1 缺 scheme + 10 缺 security + 6 缺 404**）、某条丢 security、scheme 不再是 cookie、
+出现顶层 security、新路由未登记、幽灵条目（spec 侧 + 注入 KeyError 侧各一条）、
+404 改 403（**只有 AST 侧能抓到**）、归属依赖被摘、降级成 `require_identity`、
+公开路由反挂依赖、流式路由谎称 `depends`、scheme 泄漏真实 cookie 名、download 待办理由被擦。
+
+**落盘 9 次**（`.tmp/zz_p4_on_disk_control.py`：备份 → 改真文件 → 跑守卫子进程 → **finally 里按原文还原并逐字校验**）：
+
+| 编号 | 拆掉哪道防线 | 改动文件 | 结果 | 能指认的红的来源 |
+|---|---|---|---|---|
+| C1 | 断掉 `web_main` 的契约接线 | `web_main.py` | **3 红** | 真实出口 2 条 + 安装幂等 1 条 |
+| C2 | `OWNER_REJECTION` 404 → 401 | `openapi_contract.py` | **8 红** | 清单自洽、"声明的拒绝码必须真在代码里"，加 6 条计数连带红 |
+| C3 | scheme `in: cookie` → `header` | 同上 | **7 红** | `test_scheme_exists_and_is_a_cookie`、spec↔清单、真实出口，加 4 条连带 |
+| C4 | 擦掉 download 的待办 reason | 同上 | **8 红** | `test_download_route_is_the_documented_pending_item`、清单自洽，加 6 条连带 |
+| C5 | messages 从 OWNER 降成 AUTH_ONLY | 同上 | **8 红** | 档位分布 `5 != 6`、依赖图交叉校验、404 真实存在，加 5 条连带 |
+| C6 | `DELETE /api/history/{thread_id}` 的依赖改成 `require_identity`（**动的是真路由代码**） | `api/history.py` | **4 红** | `test_dependency_graph_matches_contract`：`契约说 owner，依赖图里没有 require_thread_member` |
+| C7 | `chat_stream` 函数体里的 `resolve_identity` 摘掉（**动的是真路由代码**） | `api/chat.py` | **1 红** | `test_stream_routes_resolve_identity_in_body` —— 全场**只有 AST 侧**能抓到的那一条，正是 8.1 第二条决策的价值所在 |
+| C8 | 清单里整条删掉 `citations/resolve`（模拟新增私有路由忘登记） | `openapi_contract.py` | **11 红** | `出现在 OpenAPI 却没登记清单（新路由默认公开？）`、条数 `12 != 13`、私有数 `9 != 10`，加连带 |
+| C9 | `ERP_CONTRACT_AUTH_STATES=0`（不碰磁盘，走开关） | — | **2 红** | 两条真实出口侧 —— 开关的作用面就是出口，与 8.3 第 6 条修掉的假归属对齐 |
+
+"连带红"是设计的一部分：进程内对照断言的是**恰好 N 条违例**，所以磁盘上多一条真违例时它们会一起红，
+并在文案里留下 `2 != 1` 这样的真实计数。每轮跑完脚本都逐字节校验还原，跑后 `git status` 只剩本轮该留的三个文件。
+
+### 8.5 真机出口复验与数字基线
+
+`.tmp/zz_p4_live_openapi.py` 用 `TestClient`（ASGI 进程内，不占端口）实际发 `GET /openapi.json`：
+200 / `application/json`、`securitySchemes` 只有 `erp_session_cookie` 且 `in == cookie`、
+13 条操作里 **10 条带 `security`**、**6 条声明 404**、分布 `{200:13, 404:6, 422:9}`、
+`download` 仍无 `security`、`/docs` 与 `/redoc` 均 200、**真实 cookie 名 `erp_sid` 在文档正文里出现 0 次**
+（标识名 `erp_session_cookie` 是文档用的，真实 cookie 名按 P1 口径属实现细节，不外泄）。
+
+| 口径 | 数值 |
+|---|---|
+| P4 之前的离线全量 | **464** |
+| 新增 `test_openapi_contract.py` | **48** 项（正向 28 + 进程内对照 20；按类：自洽 5 / 产物 9 / 依赖图 2 / 流式 AST 3 / 拒绝码真实存在 3 / 扫描器健壮性 6 / 对照 20） |
+| P4 之后的离线全量 | **512**（`python -m unittest discover -s src/test -t .`，唯一 skip 仍是本机无建符号链接权限那条） |
+| 记忆层（单独跑） | 34 项，本轮未动 |
+| 反向对照 | 进程内 20 + 落盘 9 = **29 次**，逐条有归属 |
+
+### 8.6 本轮明确没做
+
+- **不写 401/403**：`resolve_identity` 里没有拒绝分支，写出来就是说谎。要它真实存在，先做严格模式（本轮已否决）。
+- **不给 `/api/download` 加归属**：三个写入点都不记 owner，加半吊子判定只会让契约比代码更漂亮。
+- **不动 `trust_env`**：`net_guard` 里 `trust_env=False` 是 P3 已确认的取舍（代理会绕过逐跳校验），本轮按用户指示不碰。
+- **不做 MCP token / `X-Service-Key`**：第 2 节问题一里就定成"决策记录 + 可选项"；本机进程直连 MCP 仍不经审批，
+  这条与"绑定 ≠ 鉴权"的残余风险一起挂着。
+- 契约只覆盖 HTTP 面。MCP(9000) 的工具清单没有等价的守卫，因为它不是 OpenAPI 消费者。
+
 
 
 

@@ -117,12 +117,18 @@ python -m unittest src.test.test_sandbox_ownership       # 25  沙箱归属 + �
 python -m unittest src.test.test_ssrf_net_guard          # 38  出站唯一出口：逐跳校验/预算/类型白名单
 python -m unittest src.test.test_archive_defense         # 28  zip-slip、三层归档预算、字节签名、回拷落点
 python -m unittest src.test.test_skill_command_quoting   # 22  sandbox.execute 插值守卫（AST+语义+真 shell+真容器）
+python -m unittest src.test.test_openapi_contract        # 48  OpenAPI 契约守卫：清单↔产物↔依赖图/AST（含 20 条反向对照）
+
+# P4 交付时另有两份**一次性取证脚本**，写在 gitignored 的 `.tmp/` 里、**不在仓库中**：
+#   .tmp/zz_p4_on_disk_control.py  改真文件 → 跑守卫子进程 → finally 按字节还原（9 轮，红 1–11 条）
+#   .tmp/zz_p4_live_openapi.py     用 TestClient 实拿 /openapi.json，验证的是出口而不是函数返回值
+# 要复现就按 docs/AUTH_DESIGN.md 8.4 的表自己搭一份；仓库里的 20 条进程内对照已经常驻全量。
 
 # 记忆层是 pytest 风格，unittest 发现不到，必须按模块运行
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **464 项**（2026-10-25 实测，含 P3 新增 88 项；唯一 skip 是本机无建符号链接权限那条），
+发现式全量运行是 **512 项**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项；唯一 skip 是本机无建符号链接权限那条），
 另有记忆层 34 项：
 
 ```bash

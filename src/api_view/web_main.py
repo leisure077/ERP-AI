@@ -18,6 +18,7 @@ from .api.chat import router as chat_router
 from .api.citations import router as citations_router
 from .api.history import router as history_router
 from .web_config import close_mongo_client
+from .openapi_contract import install_contract
 from ..agent.download_paths import DOWNLOAD_DIR, safe_child
 from ..agent.log_utils import web_logger
 from ..agent.backends.sandbox_manager import sandbox_manager
@@ -106,6 +107,21 @@ app.include_router(chat_router)
 app.include_router(citations_router)
 app.include_router(history_router)
 
+
+def install_contract_on_openapi(target: FastAPI) -> None:
+    """把 P4 契约清单接到 `target.openapi()` 的出口上（实现见 `install_contract`）。
+
+    单独包一层函数的原因和 P3 的 `safe_get` 一样：反向对照要能在**真 app** 上把这一处
+    断掉（`patch.object(web_main, "install_contract_on_openapi", lambda a: None)`），
+    而不是只改测试里的假对象。上一版按"注册路由时改写 `route.openapi_extra`"实现，
+    实测踩了两个真坑：`app.include_router()` 在本版本不摊平路由（`app.routes` 里是
+    `_IncludedRouter` 占位对象），而 `/`、`/health`、`/api/download/{filename}` 三条
+    是在 include 之后才定义的 —— 逐路由改写要么一条都匹配不上，要么按调用时点漏路由。
+    改到 spec 出口后没有顺序问题，守卫核对的最终产物也就是浏览器实际看到的那份。
+    """
+    install_contract(target)
+
+
 # 文件下载目录（图表等生成文件）。根目录与文件名净化规则都在 download_paths 里，
 # 因为三个写入点（document_generator / download_sandbox_file 两条分支）必须和这个
 # 读取点用同一套规则 —— 少一处就等于给那一处留洞。
@@ -139,9 +155,16 @@ async def health():
     return {"status": "ok"}
 
 
+# 契约挂在 app.openapi() 的出口上，因此与路由定义顺序无关（见 install_contract_on_openapi）。
+install_contract_on_openapi(app)
+
+
 if __name__ == "__main__":
     import uvicorn
-    # 只绑 IPv4 回环：/api/history 与 /api/download 尚无鉴权，绑 0.0.0.0 会把它们
-    # 交给同网段任意设备。前端 next.config.ts 的 rewrite 目标本来就是 127.0.0.1:8000。
+    # 只绑 IPv4 回环。历史注：P1 之前这条注释写的是"/api/history 与 /api/download 尚无鉴权"，
+    # 前半句现在不成立了（/api/history 与 /api/chat 走服务端签发的 session cookie），
+    # 但**绑回环仍然不是鉴权**：/api/download 至今是公开档（归属是待办，见契约清单的 reason），
+    # 而"谁能连上 8000 谁就能领一个身份"这个零登录前提本身就靠回环兜着。
+    # 前端 next.config.ts 的 rewrite 目标本来就是 127.0.0.1:8000。
     # 本机交付不需要公网/局域网访问；跨机联调请临时改回并自行补鉴权，不要直接暴露。
     uvicorn.run(app, host="127.0.0.1", port=8000)
