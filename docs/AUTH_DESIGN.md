@@ -4,7 +4,7 @@
 `web_fetch` / `install_skill` SSRF、CORS。
 本稿只做取证与方案选择，所有数字来自本轮实测。
 **决策已确认（第 5 节），P0 与 P1 已实施（第 6 节）**；P2 已实施（6.1）、P2.5 已实施（6.2）、
-**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**；**P5（下载归属 + 源码树隔离）第 9 节：四项决策同日确认、同日实施，实测落点与 13 次反向对照见 9.7**。
+**P3 已实施（设计稿在第 7 节，实施记录 7.8）**；**P4 已实施（设计、口径与反向对照全在第 8 节）**；**P5（下载归属 + 源码树隔离）第 9 节：四项决策同日确认、同日实施，实测落点与 13 次反向对照见 9.7**；**P6（容器侧技能下载清理）第 10 节：设计稿已出、三条口径待确认，未动代码**。
 文中不保留可直接复制的攻击请求串 —— 具体形态以仓库内 canary 为靶子固化在
 `src/test/test_download_traversal.py` 里，文档只写结论与成因。
 
@@ -300,6 +300,7 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 | **P3** | ✅ 已完成：`net_guard.safe_get` 逐跳校验 + `install_skill` GitHub 四主机白名单 + 三层体积预算 + 类型白名单 + zip-slip（签名优先、整包拒绝、回拷再判）+ 15 个插值全部 `shlex.quote`。细节、六处由测试与真机冒烟暴露的补防线/补功能与全部红绿数字见 7.5 回填表与 **7.8** | 独立于身份体系，随时可做，但优先级低于已确认的文件读 | 新模块 1 个（`net_guard.py`）+ `web_fetch.py` + `download_paths.py` 的多段变体 + 测试 **88 项**（38/28/22），全量 376 → **464** |
 | **P4** | ✅ 已完成：OpenAPI 契约守卫。**口径按实测改了** —— 不声明真实不存在的 401/403，而是声明**真实的 404** + `components.securitySchemes`（`apiKey` / `in: cookie`）；识别方式是"显式清单为真相 + 依赖图/AST 交叉校验"（两条流式路由的身份在函数体里，机器识别不到）。设计、四项决策、七处反向改代码与 29 次对照见 **第 8 节** | 防回归放在功能之后，但**必须在同一轮交付**，否则一年后又是一次无声 | 新模块 1 个（`openapi_contract.py`）+ `web_main.py` 一次接线 + 测试 **48 项**，全量 464 → **512** |
 | **P5** | ✅ 已完成：下载根移出源码树（`src/download` → `data/downloads/{user_id}/`，实测换根**零迁移成本**：旧根 0 个文件、历史消息 0 条含下载链接）；`/api/download` 落实 B 档归属，**目录即归属、URL 不含身份 id**；本地回退根跟着下沉（决策二）；P4 清单新增 `OWNER_PATH` 档（`security` 10→11、声明 404 6→7）。四项决策与实施记录见 **9.2 / 9.7** | 它是 P4 契约里唯一明写"待办"的公开路由，也是第 5 节决策 1（零登录依赖回环）最具体的兑现项 | `download_paths.py` + 4 个调用点 + `.gitignore` + P4 清单同步 + 新测试 **36 项**（另改写 2 个旧模块），全量 512 → **555** |
+| **P6** | ⏸ **设计稿已出（第 10 节），等三条口径确认，未动代码**：容器侧 `download_skill.py` 的处置、`curl \| bash` 教唆文本的处置、以及 `sandbox_setup.py` 那个"seccomp 传路径 + 静默回退 basic"要不要本轮一起修。**靶子已被实测更正**：`zf.extractall` 的经典路径穿越在容器 3.11.17 与宿主 3.12.9 上都逃不出目标目录，所以要清的是"无门禁出站 + 先解后验 + 静默覆盖 + 无预算"这四点 | 它是宿主 `install_skill`（P3 已加固）之外的**第二份裸实现**，而 `execute` 工具实测在册且**不在 HITL 名单**里；另外三条在跑沙箱实测**一条防护都没生效**，这直接决定"容器里执行"能不能继续当风险隔离来引用 | 预计删除 2 个文件 + 改 1 个 SKILL.md +（若修底座）`sandbox_setup.py` 两行 + 新测试 **30 ~ 60 项**，555 → **585 ~ 620** |
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
 P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，**P5 之后 555 项**）
@@ -1252,6 +1253,223 @@ B 档归属 + 反向对照，决策四只选 1"，所以 9.3 改动清单第 4 �
 - 前端下载链接改成相对 URL（`/api/download/{name}`）后，消息里不再带 `http://127.0.0.1:8000` 字面量，
   好处是不把宿主端口写进会持久化的消息；代价是把"前端页面所在源"变成了新的隐式依赖 ——
   现在页面与 API 经 Next rewrite 同源，成立。
+
+---
+
+## 10. P6 容器侧技能下载清理（2026-10-25 出稿，**未实施，等口径确认**）
+
+### 10.0 一句话：这一轮要合上的不是 zip-slip，是"第二条没人管的下载路"
+
+出稿前我先按老规矩把靶子实测了一遍，结果推翻了任务描述里的前提，所以先把结论摆前面：
+
+1. **`zf.extractall` 的经典 Zip-Slip 逃逸，在本项目的两个 Python 上都不成立** —— 标准库已经把带 `..`
+   的成员名和绝对路径成员**削进目标目录内**了（实测见 10.1）。如果我照"防路径穿越"去写守卫，
+   那条守卫会永远绿，反向对照也就只能靠假靶子红 —— 这种测试不能交。
+2. **真正没有守卫的是它外面的三步**：无门禁的出站下载、**先解压实后校验**、**同名静默覆盖 + 无预算**。
+   这四点在宿主侧 `install_skill` 已经全部有对应防线（P3，commit `2821d54`），
+   而 `download_skill.py` 是同一件事的**第二份裸实现**，且它就在容器里、模型能直接跑到。
+3. **本轮最大的意外收获在底座上**：三个在跑的 warm 沙箱容器实测**一条防护都没生效**
+   （只读根/cap_drop/seccomp/tmpfs 配额/资源上限全为默认），成因是 `sandbox_setup.py:136`
+   把 seccomp **文件路径**当成了 profile 内容传给 Docker，500 报错后 `171-193` **静默回退 basic 模式**。
+   这条不修，任何"容器里执行所以风险有限"的论证都不成立 —— 包括 P3 实施记录里那句
+   "跑在容器内，不属 P3 的宿主出口面"。
+
+所以 10.2 的三条决策是：裸脚本怎么处置、`curl | bash` 那一类教唆文本怎么处置、以及**这个静默降级
+要不要在本轮一起收**。
+
+### 10.1 实测现状（2026-10-25，全部本机实跑，无推测数字）
+
+#### 10.1.1 `download_skill.py` 本身
+
+| 项 | 实测结果 | 出处 |
+| --- | --- | --- |
+| 出站方式 | `urllib.request.urlretrieve(url, tmp_path)`，**scheme / host / 端口 / 体积 / 超时全都不判** | `src/skills/main/skill-management/download_skill.py:22` |
+| 解压实现在校验之前 | 第 27 行 `zf.extractall(target_dir)`，第 32 行才开始 `os.walk` 找 `SKILL.md`，第 48-52 行才校验 frontmatter 三个字段 | 同上 `:27`、`:32`、`:48-52` |
+| 校验失败的后果 | 已经解到 `target_dir` 的文件**不回滚**（`finally` 只删临时 zip），失败只打印一行 | 同上 `:20-60` |
+| 落点由调用方给 | `--target` 直接进 `os.makedirs(..., exist_ok=True)` + `extractall`，文档示例就写死 `/skills/procurement/` | 同上 `:25`、`SKILL.md:18` |
+| 同名文件 | `extractall` 原样覆盖，**0 提示、0 备份** | 标准库行为 + 代码无任何存在性检查 |
+| 预算 | 成员数 / 解压后总量 / 压缩比 / 单文件，四项**一个都没有** | 同上 |
+| 参照：宿主侧 P3 的同一组预算 | 传输 20MB、解压后 50MB、成员 ≤200、单文件 ≤5MB、压缩比 ≤100:1、端口锁 80/443、重定向 ≤3、GitHub 四主机白名单 | `src/agent/net_guard.py:25-43` |
+
+#### 10.1.2 靶子更正：`extractall` 不逃逸（同一份探针，两边各跑一次）
+
+探针内容：一个 zip，四个成员 —— 带 `../` 前缀的、带多级 `../` 的、以 `/` 开头的绝对路径成员、
+以及一个把权限位置位成符号链接的成员（指向宿主绝对路径）。
+
+| 环境 | Python | 目标目录外的落盘文件数 | 四个成员的实测归宿 | symlink 是否真的是 symlink |
+| --- | --- | --- | --- | --- |
+| 宿主机 | 3.12.9 | **0** | 全部被削进 `out/` 内：`escape.txt`、`escape2.txt`、`abs.txt`、`a/b.txt` | 否（降级为普通文件） |
+| 容器 `erp-sandbox-warm-*` | 3.11.17 | **0** | 同上形态 | 否（`is_symlink()` 为 False） |
+
+注意 `a/../../b.txt` 落成了 `out/a/b.txt`：标准库是**逐段剥掉 `..`**而不是拒绝整包。
+这一条对设计有直接后果 —— 它意味着"解出来的目录结构跟打包时声明的结构不一致，而且不报错"，
+所以守卫的语义必须是 **P3 已经采用的"整包拒绝"**（`_member_rel_path` → `UnsafeArchive`），
+而不是"解完再检查有没有跑出去"。
+
+#### 10.1.3 模型真的能跑到它吗 —— 能，而且不经审批
+
+| 环节 | 实测 |
+| --- | --- |
+| `execute` 工具是否存在 | deepagents 的文件中间件按后端能力决定：`middleware/filesystem.py:2900-2909`，`has_execute_tool` 时取 `supports_execution(backend)`；`supports_execution` 对 `CompositeBackend` 看 `default` 是否实现 `SandboxBackendProtocol` |
+| 我们的后端 | `main_agent.py:287-290` 的 `CompositeBackend(default=sandbox_backend)`，`sandbox_backend` 是 `SandboxBackendProxy`（`BaseSandbox` 子类）。实测 `issubclass(SandboxBackendProxy, SandboxBackendProtocol) = True`、`hasattr(..., "execute") = True` → **`execute` 在册** |
+| 有没有审批 | `src/agent/config.py:97-133` 的 `INTERRUPT_REQUIRED_TOOLS` + `INTERRUPT_OPTIONAL_TOOLS` 只列 ERP 业务写工具（入库/出库/下单/改单/供应商/物料），**不含 `execute`** → 容器内任意 shell **不经 HITL** |
+| `execute` 的实现 | `custom_opensandbox.py:121-124`：`exec_run(cmd=["bash","-c", f"cd {work_dir} && {command}"])` —— 无命令白名单、无路径限制；且函数签名收了 `timeout` 参数**但没传给 `exec_run`**（`:98-157`），所以宿主侧传的 60/120s 超时对容器执行不生效，只有输出超 100 000 字符会截断 |
+| 谁能教它跑 | `skill-management/SKILL.md:17-18`（**被 `SkillCatalog` 索引、会进 `list_skills`**）第 3 行就写着"使用 download_skill.py 从 URL 下载技能包"并给出完整命令行 |
+
+#### 10.1.4 `curl | bash` 那一类文本在哪、会不会被读到
+
+| 项 | 实测 |
+| --- | --- |
+| 文件 | `src/skills/pdf-image-text-extractor.md:23,26` —— 两条"管道进 bash 执行远端安装脚本"的命令行 |
+| 文件名与内容 | **名不副实**：标题叫 "SkillHub 安装与优先源配置"，与 pdf 图片文本抽取无关 |
+| 会不会进系统提示 | 不会。`progressive_skills.py:123-125` 的 legacy 规则：非 `SKILL.md` 且无 frontmatter（description 落在"未提供"）→ **不进 `SkillCatalog.entries()`**（实测索引 9 个 SKILL.md，此文件不在其中） |
+| 但会不会被读到 | 会。`skills_sync.py:132-136` 把 `src/skills/**` 全量上传（实测磁盘 17 个文件，跳过 3 个 `__pycache__/*.pyc`，**上传 14 个**），这个 md 原样落在容器 `/skills/pdf-image-text-extractor.md`；模型可用 `read_file` 直接取，也可用 `execute` 直接执行 |
+| 结论 | 教唆面**不靠提示词注入**也成立，它是"放在共享目录里的一份可直接照抄的操作手册" |
+
+#### 10.1.5 引用面（决定"删了会不会有事"）
+
+- 全仓（含前端 ts/tsx）对 `download_skill` 的引用只有 **3 处**：脚本自身 docstring（`:3`）与
+  `SKILL.md:17`、`:18`。**没有任何 py 代码引用它。**
+- `src/test/` 对 `download_skill` 与 `pdf-image-text-extractor` 的引用：**0 处**。
+- 宿主侧真正在用的安装路径是 `install_skill`（`web_fetch.py:529`，`main_agent.py:296,303` 已注册为工具），
+  它自带 `_unpack_archive` / `_check_archive_budget` / `_member_rel_path` 三件套，**与这个脚本零关系**。
+
+#### 10.1.6 底座：沙箱加固整条没生效（本轮最重要的发现）
+
+| 证据 | 实测 |
+| --- | --- |
+| 代码 bug | `sandbox_setup.py:136`：`security_opts.append(f"seccomp={seccomp_path}")` —— 拼的是**路径**，而第 92-93 行明明已经把 JSON 内容读进 `seccomp_profile` 变量了，却没用 |
+| Docker 侧后果 | `.tmp/backend_p25.log:8`：`Secure sandbox creation failed (500 Server Error ... /start: Internal Server Error ("Decoding seccomp profile failed: invalid character 'C' looking for beginning of value")), falling back to basic mode`。那个 `'C'` 就是 `C:\Users\...` 的首字符 —— 报错信息与 bug 完全对上 |
+| 静默降级 | `:171-193`：`except Exception` → warning 一行 → 用**不带任何安全参数**的 `containers.run(...)` 再建一次，函数照常返回可用 sandbox |
+| 预热池走的就是这条路 | `sandbox_manager.py:190-195`：`_create_warm_container()` → `create_secure_sandbox(config)` |
+| 在跑容器的实际形态 | `erp-sandbox-warm-63ad44678743 / -fad3abc4d75d / -fd77884432c5`（Up 25-28h）**三台一致**：`ReadonlyRootfs=false`、`CapDrop` 无、`SecurityOpt` 无、`PidsLimit` 无、`Memory=0`、`NanoCpus=0`、`NetworkMode=bridge`、`User=""`、`Privileged=false` |
+| 容器内实测 | `os.getuid()=0`；`/`、`/etc`、`/usr/local/lib` 的 `os.access(..., W_OK)` **全 True**；`curl`/`wget` 未安装，但 `bash` 与 `python` 在 —— 而这个脚本用的正是 `urllib`，不需要 curl |
+| 网络可达 | `172.17.0.2:27017`（`erp-mongodb`，`--bind_ip_all`）**OPEN**；`https://github.com` 返回 200（容器有公网出口）；宿主回环 `172.17.0.1:8000/9000/27017` 全部拒绝 |
+| 加固参数其实写全了 | `:106-138` 的 secure 分支本来就有 `read_only`、`mem 512m`、`cpu 1.0`、`pids 256`、`tmpfs /tmp 128m` + `/workspace 256m` + `/skills 128m`、`cap_drop ALL` + 四个最小 cap_add、`no-new-privileges`。也就是说这不是"没设计"，是**一行传参写错 + 一处静默回退**把整套设计废掉了 |
+
+**这条发现回头影响 P3 的结论**：`2821d54` 的取舍里写着"`download_skill.py` 跑在容器内，不属宿主出口面"。
+以当时和现在的容器形态（uid 0、根可写、有公网、无 seccomp、能直连 mongo），
+"在容器里"并不构成风险隔离，只是换了个地方执行。P3 那两句仍然成立（宿主出口确实被守住了），
+但**容器出口的账没人付** —— 这正是 P6 的来由。
+
+### 10.2 三条需要确认的口径（每条给选项与实测代价）
+
+#### 决策一：`download_skill.py` 怎么处置
+
+| 选项 | 内容 | 实测代价 / 风险 |
+| --- | --- | --- |
+| **A（推荐）删掉，容器侧不再自带下载** | 删 `download_skill.py`；`SKILL.md` 的"下载技能"一节改写成"调 `install_skill` 工具"，生命周期其余三步（创建/测试/分配）保留 | 10.1.5 已证：代码引用 0、测试引用 0，删除**不影响任何现有执行路径**；`skills_sync` 上传数 14→13（少 1 个 py + 少 1 个 pyc 本来就跳）。唯一代价是"在容器里手工装离线包"这个操作手册没了 —— 而它本来就没有工具支撑 |
+| B 保留脚本但"无网络化" | 去掉 `urlretrieve`，参数从 `--url` 改成 `--local-zip`；解压改为**先落 staging、整包校验（复用 P3 语义：成员名越界/symlink/非普通成员 → 整包拒绝；预算 200/50MB/100:1/5MB）通过后**再发布；目标已存在同名文件 → 拒绝覆盖 | 保住"容器里解包"能力的代价是要新写 60-90 行校验代码，且这些语义**宿主侧已经有一份**（`web_fetch.py` 的 `_member_rel_path`/`_check_archive_budget`）—— 等于在两个语言环境里维护同一套规则，正是 P3 反向对照里最容易漂移的那类重复 |
+| C 只在 `extractall` 前面加"先验后解" | 保留 `urlretrieve` 与任意 `--target`，只把 `os.walk`+frontmatter 提前 | **不建议**：10.1.1 的四点里它只解掉"顺序"这一点，出站无门禁（能打内网与 mongo）、无预算（zip 炸弹）、同名覆盖三点全留。单加这一条反而给守卫一种"已经处理过了"的外观 |
+
+我的建议是 **A**。若你认为容器内解包是必须保留的能力，则 **A + B**（删下载、留一个纯解包校验器），
+**不要 C**。
+
+#### 决策二：`curl | bash` 这类"把远端脚本直接喂给解释器"的指令怎么限制
+
+先说清一件事：**下载与执行不该共处一行**这条约束，落在"仓库里静态存在的文本"上，
+比落在"运行期命令字符串"上有效得多。原因是 10.1.3 —— 命令字符串是模型现造的，
+`bash -c` 收什么我们就执行什么，任何运行期文本黑名单都能被拆字符绕过（`'c'+'url'`、变量、base64 再解），
+而这轮要拦的东西**全部来自仓库里两份静态文本**，是可以被结构性钉死的集合。
+
+| 选项 | 内容 | 实测代价 / 风险 |
+| --- | --- | --- |
+| **A（推荐）删文件** | `src/skills/pdf-image-text-extractor.md` 整份删除 | 10.1.4：它**不被 `SkillCatalog` 索引**（不进 `list_skills`）、文件名与内容名不副实、内容通篇是第三方 CLI 的安装与"设为优先源"话术，与本项目 ERP 采购技能库无接口关系。删除后 `skills_sync` 少传 1 个文件；**没有任何代码读它** |
+| B 保留但改写 | 把两条管道命令删掉，只留"这个能力在本项目里由 `install_skill` 提供"的说明；同时给它补 frontmatter 让它变成**受索引**的正常技能 | 保住文档、去掉教唆。代价：一旦补 frontmatter 它就进 `SkillCatalog`，等于把一个第三方商店的安装话术提升为正式技能 —— 与"只允许一条安装路"的方向相反 |
+| C 给 `execute` 加命令白名单 | 在 `CustomOpenSandbox.execute` 前插一层命令校验，只放行固定前缀 | **不建议单独做**：如上，文本黑名单在 `bash -c` 上没有对抗强度；而且白名单要放行 `python` / `pip install` / `find` / `grep` / `tar` 才能不破坏现有流程（实测 `custom_opensandbox.py:324`、`chart_generator.py:287`、`user_skills_restore.py:191` 三处依赖容器内 pip），放行 `python -c` 就等于把白名单旁路开回去。真正能兜住它的是决策三的容器加固，不是这层字符串匹配 |
+
+我的建议是 **A**；若你想留着这份说明，走 B 但**不要补 frontmatter**。C 归到 10.6 本轮不做。
+
+#### 决策三：`sandbox_setup.py` 的"seccomp 传路径 + 静默回退"要不要本轮一起修
+
+这是本轮唯一"超出你给的题面"的决策项，但它决定了前两条的定性：只要容器仍是 uid 0 + 根可写 + 有公网，
+"清理容器侧下载路"就是纯减法（少一个洞）而不是补防护。
+
+| 选项 | 内容 | 实测代价 / 风险 |
+| --- | --- | --- |
+| **A（推荐）修传参 + 去掉静默** | ① `:136` 改成把**已读入的 JSON 内容**传进 `security_opt`；② `:171-193` 的回退不再返回 basic 容器 —— 加固失败就抛，让上层（预热池 `sandbox_manager.py:182` 已有 `except` 记 error）明确"这次没有沙箱" | 代码上是两行。风险是**加固真的生效后的第一连锁**：secure 分支早就为 `/tmp`、`/workspace`、`/skills` 挂了 tmpfs（`:112-118` 的注释就是为只读根写的），所以 `skills_sync` 与 `install_skill` 的落点在参数上已经可行，但**从未在真实加固容器里跑通过**。因此实施第一步必须是真机建一个加固容器，逐项验：`mkdir /skills`、`write_file`、`pip install --target /workspace/python-packages`、`tar` 解包、`execute` 的 5 个运行时探测。另外 `cap_drop ALL` + `cap_add CHOWN/SETUID/SETGID/DAC_OVERRIDE` 是否会打断 `pip`（实测宿主 `PIP_TARGET` 已注入），也只有真跑才知道。**这是本条唯一不能用离线数字担保的部分** |
+| B 本轮只记录，不动代码 | 把发现与复现写进本文档，另开 P6b | 零风险。代价：本轮之后所有"容器里有防护"的表述仍然只能是反话；`test_sandbox_lifecycle`（11 项）测的也是配置对象而不是真实容器参数 |
+| C 顺手再收网络 | `network_mode` 从 `bridge` 改 `none` | **不建议本轮做**：实测容器需要出站的不止这个裸脚本 —— 依赖安装至少有 3 处走容器内 `pip`（见 C 选项在决策二里列的行号），改 `none` 会当场打断 `install_skill` 的第 5 步和图表/matplotlib 兜底安装。要做也得先给"依赖安装挪到哪"一个答案 |
+
+我的建议是 **A**，且单独成一个 commit（与"删脚本/删文档"分开），因为它的验证方式（真机建容器）与另外两条（离线 AST 守卫）完全不同。
+若你希望本轮保持纯减法、不引入任何真实容器行为变化，就选 **B**，我把它原样记成待办。
+
+### 10.3 设计（改动清单，确认口径后实施）
+
+按"每条防线都有唯一归属、且都能被一条测试钉住"来排：
+
+1. **删除容器侧第二份下载实现**（决策一 A）
+   - 删 `src/skills/main/skill-management/download_skill.py`。
+   - `SKILL.md`：第 1 节"下载技能"改成 `install_skill(url, skill_name)` 工具用法 + "宿主下载→沙箱校验→复制回宿主"
+     这条唯一路径；注意事项里补一句"技能目录内不提供任何自取网络的脚本"。
+2. **删除管道执行手册**（决策二 A）：删 `src/skills/pdf-image-text-extractor.md`。
+3. **不新增任何运行期命令字符串校验**（决策二 C 明确不做），改为两条**离线结构性守卫**（见 10.4）。
+4. **容器加固修复**（决策三 A，独立 commit）：`sandbox_setup.py:136` 传 profile 内容；
+   `:171-193` 回退改为抛异常，并把原始异常信息带进 `SandboxHardeningError`（不再只有一行 warning）。
+   同时给"basic 模式"这条路一个显式开关：默认关闭，只有环境变量显式声明才允许降级 ——
+   这样"没防护"必须是一次有意决定，而不是一次事故。
+5. **`execute` 的审批档位要成文**（不动语义，只入清单）：仿 P4 的做法，把"模型可达且不经 HITL"
+   这件事写进 `docs/AUTH_DESIGN.md` 与本节的守卫清单，测试钉住"名单一致"，
+   将来谁给 `execute` 加了审批、或新增了同类工具，测试要求同步声明而不是默默漂移。
+
+### 10.4 测试与反向对照计划（规矩：拆防线必须红，且能指认是哪条规则炸的）
+
+新模块 `src/test/test_container_skill_surface.py`，**结构守卫用 AST，不用文本 grep**；
+唯一允许文本匹配的是"自然语言教唆面"那一条，理由在 10.2 决策二已经写清（它针对的是给人读的手册文本，
+不是执行路径，所以不存在被拆字符绕过的问题）。
+
+| 编号 | 守卫 | 反向对照（必须红 + 归属） |
+| --- | --- | --- |
+| S1 | AST 扫 `src/skills/**/*.py`：不得出现网络原语（`urllib.request.urlretrieve`/`urlopen`、`http.client`、`socket.connect`、`requests.*`、`httpx.*`）与执行原语（`subprocess.*`、`os.system`、`eval`、`exec`） | 把 `download_skill.py` 原样放回 → 红，异常文案点名 `urllib.request.urlretrieve`；再单独放回一份只有 `subprocess.run` 的假技能 → 红且点名 `subprocess`，证明两类规则各有归属而不是同一条兜底 |
+| S2 | AST/结构层面：`skill-management/SKILL.md` 的"下载"一节不得再指向仓库内脚本，必须写 `install_skill`；用 frontmatter 与标题切块定位，不按整文件字符串比 | 恢复原第 17-18 行 → 红，报出命中的小节标题 |
+| S3 | 教唆面（唯一文本匹配项）：`src/skills/**/*.md` 不得出现"管道进解释器"形态（`\| bash`、`\| sh`、`\| python`）与 `--url` 形式的自取下载指令 | 放回被删的那个 md → 红，报出**文件名 + 行号**；只放一行注释性的 `\| python3` → 也必须红，证明不是靠文件名匹配 |
+| S4 | 同步面：用内存假 backend 记录 `SkillsSyncMiddleware` 的 `write_file` 路径集合，断言集合里**不含** `download_skill.py` 与 `pdf-image-text-extractor.md`，且总数由 14 → 13 | 在 `src/skills/` 临时补一个 `zz_probe.md` → 计数变 14，红；证明这条断言真的在数同一批文件，而不是硬编码通过 |
+| S5 | （仅当决策一选 B）对保留下来的解包器跑 payload 矩阵：`..` 成员、绝对路径成员、symlink 成员、成员数 201、声明总量 60MB、压缩比 200:1、单文件 6MB、目标目录已存在同名文件 → 断言**整包拒绝 + 目标目录零落盘 + 同名不覆盖** | 逐个拆：只关预算 → 炸弹那两例红；只关成员名规则 → `..` 与绝对路径两例红；把"先解后验"改回来 → "零落盘"断言红。每例异常文案带规则名 |
+| S6 | （仅当决策三选 A）`create_secure_sandbox` 的两条：① 用假 docker client 捕获 `containers.run` 的 kwargs，断言 `security_opt` 里 `seccomp=` 后面的串 `json.loads` 成功且首字符是 `{`；② 假 client 在 secure 分支抛 500 → 断言**抛出**而不是返回 sandbox 实例 | ① 改回 `f"seccomp={seccomp_path}"` → 红（`json.loads` 炸在 `'C'`，正是宿主日志里那个字符）；② 把 `raise` 换回 warning + basic 建容器 → 红。这两条是本轮**性价比最高**的：纯离线、直接钉住 10.1.6 那个真实事故 |
+| S7 | 审批档位清单一致：解析 `config.py` 的 `INTERRUPT_*` 名单，断言 `execute` 处于"已知且被记录为不经审批"的状态；名单变化而未同步 → 红 | 从清单里删掉 `execute` 那一行 → 红（这测的是"漂移"，不是"拦截"，文档里要这么写清楚） |
+
+反向对照按 P4/P5 的做法**落盘执行**（`.tmp/` 下一性次脚本 + 备份目录 + sha256 校验还原），
+红/绿数字与"由对照暴露后反过来改代码或改测试"的处数一并写进 10.7 实施记录。
+
+真机部分（只有决策三选 A 才需要）：建一个加固容器实测 10.2 决策三列的五项，
+测完按规矩**只 stop 不 rm**，并把留下的容器名与状态在文档里披露。
+
+### 10.5 预期数字（出稿时的估计，实施后以实测值替换）
+
+- 离线基线：当前全量 **555** 项。
+  - 决策一 A + 决策二 A（纯删）+ S1/S2/S3/S4/S7：预计 **+25 ~ 35**。
+  - 决策一若选 B（保留解包器）：S5 的 payload 矩阵再加 **+20 ~ 28**。
+  - 决策三若选 A：S6 **+2 ~ 4**（纯离线部分）。
+  - 合计区间 **585 ~ 620**；记忆层 34 项与前端三条 check（45 / 21 / 17）本轮不动。
+- 现有相关模块（作对照基线，不改）：`test_archive_defense` 28、`test_ssrf_net_guard` 38、
+  `test_skill_command_quoting` 22、`test_sandbox_ownership` 25、`test_sandbox_lifecycle` 11、
+  `test_progressive_skills` 19。
+- 同步文件数：`src/skills` 磁盘 17 → 删 2 个 py/md 后 15（其中 `__pycache__` 3 个仍被跳过），
+  `skills_sync` 上传 **14 → 12**；`SkillCatalog` 索引数 **9 → 8**（少 `skill-management` 里的 py 不算，md 本来就没进）。
+  —— 实施后必须实测复核这两个数，别把估计当结论。
+
+### 10.6 本轮明确不做
+
+- **不给 `execute` 加运行期命令白名单**（决策二 C，理由与可绕过性写在 10.2）。
+- **不动容器网络模式**（`bridge` → `none` 会打断三处容器内 pip 安装，见 10.2 决策三 C 的行号）。
+- **不修 `execute` 的 `timeout` 参数被忽略**这个问题（`custom_opensandbox.py:98-157` 收参不传参）：
+  它是真缺陷，但属于沙箱资源治理，与"下载/执行面"不同一条线；决策三选 A 之后有 pids/cpu 上限兜底，
+  风险降级为"慢"而不是"失控"。**记为待办**。
+- 不做 DNS rebinding 防护、不加 MCP token / `X-Service-Key`（沿用 P3/P5 的未做记录）。
+- **不删**任何已退出容器：`docker ps -a` 实测还有 7 台 `erp-sandbox-warm-*` 处于 Exited(137)（2 周前），
+  按"只 stop 不 rm"的规矩原样留着。顺带记录一个事实：本项目自己的代码里就有
+  `existing.remove(force=True)`（`sandbox_setup.py:160-163`、`:179-183`），
+  也就是说每次重建同名容器都会真删一台 —— 这是既有行为，本轮不改。
+- 不把下载根目录、`read_file` 文本静默截断这些 P5 遗留项混进本轮。
+
+### 10.7 附带处置：`src/download/` 空目录（用户已授权我自己定）
+
+**决定：删。** 依据：`git ls-files src/download` 为空（从未跟踪过任何文件）、
+P5 之后代码里已无一处引用该路径、`web_main.py` 的 `mkdir` 也已随 P5 换根，所以它在磁盘上只是历史残留。
+用 `rmdir`（仅在目录为空时才成功）执行，不递归删任何东西。
+`.gitignore:38` 那行 `src/download/` **保留** —— 它是"旧根曾经在这里"的可查证据，
+第 36-37 行的注释已经说明了它的历史身份；保留成本为零，删掉反而让 P5 的换根叙事缺一处锚点。
+（补充事实：git 不跟踪空目录，所以这一步不会出现在任何 diff 里。）
 
 
 
