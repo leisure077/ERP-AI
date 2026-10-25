@@ -9,6 +9,7 @@ import io
 import shlex
 import tarfile
 import json
+import time
 from typing import Optional
 
 from deepagents.backends.sandbox import (
@@ -35,6 +36,48 @@ EXECUTE_OUTPUT_CAP_CHARS = 100_000
 #: `execute()` 砍完输出后追加的裸标记。它只有"被砍了"这一个信息量，
 #: 没有路径、没有砍掉多少、没有补救办法，所以 `read_file` 会在它后面再补一条完整说明。
 EXECUTE_TRUNCATION_MARKER = "\n... [output truncated]"
+
+# ------------------------------------------------------------
+# 超时（P6 收口第四项，`docs/AUTH_DESIGN.md` 10.11）
+# ------------------------------------------------------------
+#
+# 事实前提（`inspect` 实测，不是回忆）：
+#   Container.exec_run(self, cmd, stdout, stderr, stdin, tty, privileged, user,
+#                      detach, stream, socket, environment, workdir, demux)
+#   APIClient.exec_start(self, exec_id, detach, tty, stream, socket, demux)
+#   APIClient.exec_create(self, container, cmd, stdout, stderr, stdin, tty,
+#                         privileged, user, environment, workdir, detach_keys)
+# 三个签名里**都没有 timeout**。所以宿主机侧"等一会儿就不等了"只能做到
+# 放弃读取，容器里的进程照样在跑（下次 `execute` 还会撞上同一个容器）；
+# 真正能把进程收回来的办法是在容器内用 coreutils `timeout` 当入口进程，
+# 由它发 SIGTERM/SIGKILL 给整个进程组。
+#
+# 传的是 argv **列表**而不是字符串，所以 `timeout` 这个包装不会被命令文本里的
+# 元字符影响：命令仍然是 `bash -c` 的那一个参数，和改造前完全一样。
+TIMEOUT_KILL_GRACE_SECONDS = 5      # `timeout -k`：TERM 之后多久补 KILL
+TIMEOUT_EXIT_CODE = 124             # GNU timeout 的"到点了"固定退出码
+TIMEOUT_KILLED_EXIT_CODE = 137      # 128+9：补刀，或进程被外部 SIGKILL（例如 OOM）杀掉
+
+
+def _timeout_notice(seconds: int, exit_code: int, grace: int) -> str:
+    """超时也要看得见（和 10.10 那条同一个理由：非零退出码本身不解释自己）。"""
+    meaning = (
+        "到点收到 SIGTERM"
+        if exit_code == TIMEOUT_EXIT_CODE
+        else f"到点后 {grace} 秒被 SIGKILL 补刀（也可能是容器内进程被外部 SIGKILL，例如 OOM）"
+    )
+    return (
+        "\n\n"
+        + "!" * 24
+        + f"\n[已超时] 命令在 {seconds} 秒时被容器内 coreutils `timeout` 终止，"
+        f"退出码 {exit_code} = {meaning}。\n"
+        f"  - 这个退出码不是命令自己返回的，也不是『命令没找到』：`exec_run` 本身没有 timeout 参数，"
+        "超时是这层包装出来的。\n"
+        "  - 进程已经在容器里被杀掉，不是宿主只放弃了等待。\n"
+        "  - 要更久：给这次调用显式传更大的 timeout（不传时用的是实例默认值，"
+        "即 `CustomOpenSandbox(timeout=...)` 那个参数，默认 `DEFAULT_EXECUTE_TIMEOUT`）。\n"
+        + "!" * 24
+    )
 
 
 def _read_file_truncation_notice(path: str) -> str:
@@ -135,6 +178,27 @@ class CustomOpenSandbox(BaseSandbox):
     # 核心执行
     # ============================================================
 
+    def _timeout_seconds(self, timeout: int | None) -> int:
+        """这次调用的超时秒数：显式值优先，`None` 用实例默认。
+
+        `None → self._default_timeout` 不是我自己定的口径，是 `BaseSandbox.execute` 的
+        契约原文（"If `None`, uses the backend's default timeout"），也是本函数一直在
+        docstring 里承诺的那句"None 使用默认值"。本轮修的就是"承诺了但没落地"。
+
+        非正数**报错**而不是"当成没传"：`timeout=0` 想表达什么无从猜，
+        而把它静默换成 120 秒正是本轮在修的那类问题。要"尽量不限"就给一个大值。
+        """
+        raw = self._default_timeout if timeout is None else timeout
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"timeout 必须是整数秒，收到 {raw!r}")
+        seconds = int(raw)
+        if seconds <= 0:
+            raise ValueError(
+                f"timeout 必须是正整数秒，收到 {raw!r}（换算成 {seconds}）；"
+                f"想要『几乎不限时』请显式给一个大值，不要传 0 或负数"
+            )
+        return seconds
+
     def execute(
         self,
         command: str,
@@ -146,7 +210,11 @@ class CustomOpenSandbox(BaseSandbox):
 
         Args:
             command: shell 命令字符串
-            timeout: 超时秒数（None 使用默认值）
+            timeout: 超时秒数（None 使用实例默认值 `self._default_timeout`）。
+                **现在真的生效**：以前这个参数收下就丢，`exec_run` 从没收到它，
+                传 5 秒和传 5 小时行为完全相同（`docs/AUTH_DESIGN.md` 10.11）。
+                落地方式是在容器内用 coreutils `timeout` 当入口进程发信号，
+                而不是在宿主放弃等待 —— 后者杀不掉容器里的进程。
 
         Returns:
             ExecuteResponse(output, exit_code, truncated)
@@ -157,13 +225,22 @@ class CustomOpenSandbox(BaseSandbox):
                 exit_code=-1,
             )
 
+        seconds = self._timeout_seconds(timeout)
+
         try:
-            # 在工作目录下执行命令
+            # 在工作目录下执行命令。`timeout` 只包在 `bash -c` 外面一层：
+            # cmd 是 argv 列表，所以命令文本里的元字符不会被再解析一次。
+            started = time.monotonic()
             exec_result = self._container.exec_run(
-                cmd=["bash", "-c", f"cd {self._work_dir} && {command}"],
+                cmd=[
+                    "timeout",
+                    "-k", str(TIMEOUT_KILL_GRACE_SECONDS), str(seconds),
+                    "bash", "-c", f"cd {self._work_dir} && {command}",
+                ],
                 demux=True,  # 分离 stdout/stderr
                 workdir=self._work_dir,
             )
+            elapsed = time.monotonic() - started
 
             exit_code = exec_result.exit_code
             stdout, stderr = exec_result.output
@@ -189,6 +266,22 @@ class CustomOpenSandbox(BaseSandbox):
             if len(output) > EXECUTE_OUTPUT_CAP_CHARS:
                 output = output[:EXECUTE_OUTPUT_CAP_CHARS] + EXECUTE_TRUNCATION_MARKER
                 truncated = True
+
+            # 超时判定：退出码 + 墙上时钟**两个都要满足**才算。
+            # 只看码会误报 —— 命令自己返回 124/137 很常见（`timeout 1 sleep 2`、
+            # 容器内进程被 OOM 杀掉都是 137）；只看时间会漏报 —— 被杀的瞬间输出
+            # 可能很短。两者同时成立时，只能是外面那层 `timeout` 动的手。
+            hit_budget = elapsed >= max(seconds - 1, 0)
+            timed_out = (
+                (exit_code == TIMEOUT_EXIT_CODE or exit_code == TIMEOUT_KILLED_EXIT_CODE)
+                and hit_budget
+            )
+            if timed_out:
+                sandbox_logger.warning(
+                    f"Sandbox command timed out after {seconds}s "
+                    f"(exit={exit_code}): {command[:200]}"
+                )
+                output += _timeout_notice(seconds, exit_code, TIMEOUT_KILL_GRACE_SECONDS)
 
             return ExecuteResponse(
                 output=output,
