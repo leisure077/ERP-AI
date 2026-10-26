@@ -159,6 +159,8 @@ python -m unittest src.test.test_container_skill_surface  # 12  容器侧技能�
 python -m unittest src.test.test_sandbox_hardening        # 12  沙箱加固：seccomp 传**内容**、档案前置校验、取消静默降级
 python -m unittest src.test.test_sandbox_bootstrap        # 5   运行时 bootstrap：安装类命令必须显式给预算 + 失败必须留痕
 python -m unittest src.test.test_module_syntax            # 3   冒烟：仓库每个 .py 都要能编译（含没被 import 的）
+python -m unittest src.test.test_sandbox_upload_transport # 17  上传走 exec 分块 base64（put_archive 必炸）+ 无 LocalShell 后门
+python -m unittest src.test.test_interrupt_payload        # 7   审批中断：__interrupt__ 键名 + action_requests 摊平
 
 # P4 交付时另有两份**一次性取证脚本**，写在 gitignored 的 `.tmp/` 里、**不在仓库中**：
 #   .tmp/zz_p4_on_disk_control.py  改真文件 → 跑守卫子进程 → finally 按字节还原（9 轮，红 1–11 条）
@@ -174,22 +176,22 @@ python -m unittest src.test.test_module_syntax            # 3   冒烟：仓库�
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量**用例数 640 项**（2026-10-26）。`Ran` 的数字取决于环境，
+发现式全量**用例数 664 项**（2026-10-26 晚）。`Ran` 的数字取决于环境，
 **报的时候要连前提一起说**：
 
 | 环境 | 输出 | 差在哪 |
 |---|---|---|
-| Docker 在跑 **且**有运行中的 `erp-sandbox*` 容器（今天实测） | `Ran 640 tests … OK` | 用例数 = `Ran`，0 skip |
-| 只起 Docker、容器是 `Exited`（今天上午就是这样） | `Ran 636 tests … OK (skipped=1)` | `TestRealContainerE2E` 的 4 条真容器对照被类级 `setUpClass` 一次 `skipTest` 折成 1 条，**不进 `Ran`** |
-| Docker 没跑 | 同上，636 + 1 skip | 同上 |
+| Docker 在跑 **且**有运行中的 `erp-sandbox*` 容器（今晚实测） | `Ran 664 tests … OK` | 用例数 = `Ran`，0 skip |
+| 只起 Docker、容器是 `Exited`（今天上午就是这样） | `Ran 660 tests … OK (skipped=1)` | `TestRealContainerE2E` 的 4 条真容器对照被类级 `setUpClass` 一次 `skipTest` 折成 1 条，**不进 `Ran`** |
+| Docker 没跑 | 同上，660 + 1 skip | 同上 |
 
 注意第二个前提是"**容器**在跑"，不是"**Docker** 在跑"：守护进程起着、容器全是 `Exited` 时，
 那 4 条依旧被折叠（今天上午实测），别把这种状态当成失败。
 
-`640 = 632（10-25 的 632）+ 5（test_sandbox_bootstrap）+ 3（test_module_syntax）`；
+`664 = 640（上午）+ 17（test_sandbox_upload_transport）+ 7（test_interrupt_payload）`；
 而 10-25 的 632 = 590 + 32 + 10，完整链条见 `docs/AUTH_DESIGN.md` 10.12.4。
 
-含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项、P6 收口第三项 `test_sandbox_read_truncation` 新增 11 项、P6 收口第四项 `test_sandbox_execute_timeout` 新增 32 项、测试环境清理 `test_env_sanitizer` 新增 10 项、bootstrap 预算与失败留痕 `test_sandbox_bootstrap` 新增 5 项、全仓语法冒烟 `test_module_syntax` 新增 3 项，
+含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项、P6 收口第三项 `test_sandbox_read_truncation` 新增 11 项、P6 收口第四项 `test_sandbox_execute_timeout` 新增 32 项、测试环境清理 `test_env_sanitizer` 新增 10 项、bootstrap 预算与失败留痕 `test_sandbox_bootstrap` 新增 5 项、全仓语法冒烟 `test_module_syntax` 新增 3 项、上传通道与 LocalShell 后门 `test_sandbox_upload_transport` 新增 17 项、审批中断键名 `test_interrupt_payload` 新增 7 项，
 另有记忆层 34 项：
 
 ```bash

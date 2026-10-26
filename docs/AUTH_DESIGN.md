@@ -304,8 +304,8 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
 P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，P5 之后 555 项，P6 之后 579 项，
-10.10 之后 590 项，10.11 + 测试环境清理之后 632 项，**bootstrap 收尾 + 语法冒烟之后 640 项
-（Docker 未跑时 636 + 1 skip）**；口径见 10.12.4）
+10.10 之后 590 项，10.11 + 测试环境清理之后 632 项，bootstrap 收尾 + 语法冒烟之后 640 项，
+**10.13（上传通道 + 宿主机后门）之后 664 项**（Docker 未跑时减去被折叠的 4 条）；口径见 10.12.4）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -1989,14 +1989,15 @@ ValueError: the environment variable is longer than 32767 characters
 | **586** | 当时 `Ran` 打印的值。`TestRealContainerE2E` 的 4 条被类级 `setUpClass` 一次 `skipTest` 折成 1 条，所以 `Ran` 比用例数少 4 |
 | **632** | 10-25 收尾：590 + 32（10.11）+ 10（环境清理自身）。当天 Docker 在跑，那 4 条真容器对照真的执行，`Ran` 与用例数对齐 |
 | **636** | 10-26 上午两种状态都实测过：Docker 未起、以及 Docker 起着但 `erp-sandbox*` 容器全是 `Exited` → 640 − 4（e2e 折叠），`OK (skipped=1)` |
-| **640** | 现在（**Docker 在跑 且 有运行中的 `erp-sandbox*` 容器**，10-26 上午实测 `Ran 640 … OK`）：632 + 5（`test_sandbox_bootstrap`）+ 3（`test_module_syntax`） |
+| **640** | bootstrap 收尾 + 语法冒烟：632 + 5（`test_sandbox_bootstrap`）+ 3（`test_module_syntax`），10-26 上午实测 |
+| **664** | 现在（10.13 之后，10-26 晚实测 `Ran 664 … OK`）：640 + 17（`test_sandbox_upload_transport`，含 4 条反向对照与 3 条真容器用例）+ 7（`test_interrupt_payload`） |
 
 **所以"632 / 640"只能配着环境说**，而且前提是"**容器**在跑"而不是"**Docker** 在跑"：
 
 | 状态 | 输出 |
 |---|---|
-| Docker 守护进程在跑 + 至少一个运行中的 `erp-sandbox*` | `Ran 640 … OK`，0 skip |
-| Docker 在跑但容器全是 `Exited`（10-26 上午就是这个状态） | `Ran 636 … OK (skipped=1)` |
+| Docker 守护进程在跑 + 至少一个运行中的 `erp-sandbox*` | `Ran 664 … OK`，0 skip |
+| Docker 在跑但容器全是 `Exited` | `Ran 660 … OK (skipped=1)` |
 | Docker 没跑 | 同上 |
 
 差的 4 条不是失败也不是丢用例，是被类级 `skipTest` 折叠掉了
@@ -2012,3 +2013,95 @@ ValueError: the environment variable is longer than 32767 characters
 
 
 
+### 10.13 上传通道与"宿主机后门"（2026-10-26）
+
+这一节修的是同一句话的三个漏洞：**"代码在沙箱里执行"**。查下来它有三个地方不成立，
+而每一个都表现为一条 WARNING 或者干脆没有反应。
+
+#### 10.13.1 症状
+
+演示前自检时发现每次建 Agent 都打：
+
+```
+Project upload to sandbox failed (non-fatal): archive upload failed: [...]
+Managed Docker sandbox unavailable (project bootstrap upload failed), falling back to LocalShell
+```
+
+对话继续可用，所以一直没被当成故障——**模型生成的代码其实跑在宿主机上**。
+
+#### 10.13.2 根因：Docker 的两个 archive API 都只认 rootfs
+
+加固容器的可写面全是 tmpfs（`ReadonlyRootfs=true`；`/tmp`、`/workspace`、`/skills` 是
+`rw,nosuid,nodev`，其中 `/tmp` 还带 `noexec`）。而 Docker 的 `put_archive` / `get_archive`
+经 daemon 的 graphdriver 落盘/取盘，**不穿 tmpfs 挂载**。四个实测：
+
+| 操作 | 结果 |
+|---|---|
+| `put_archive("/tmp", tar)` | `400 container rootfs is marked read-only` |
+| `docker cp 文件 容器:/tmp/x` | `Error response from daemon: container rootfs is marked read-only` |
+| `get_archive("/workspace/AGENTS.md")`（文件确实存在，`ls` 能看到） | `404 ... Not Found` |
+| `get_archive("/workspace")` | 200，但返回的是**空挂载点**（1536 字节的 tar） |
+
+所以：**写不进去、也读不出来**，而且两个方向都不报"我做不到"，只报一句看起来像
+"文件不存在/权限问题"的错误。第一半（写）导致了 LocalShell 降级，第二半（读）牵连出
+10.13.3 的第三个漏洞。
+
+#### 10.13.3 四处改动
+
+| # | 改动 | 为什么 |
+|---|---|---|
+| 1 | 新增 `write_bytes_via_exec()`：base64 分块 → 容器内 `base64 -d` → 双向校验长度 | `execute` 是在容器里跑进程，天然看得到 tmpfs。分块 60000 字符是给 Linux `MAX_ARG_STRLEN`（131072/参数）留一半余量；0.8 MB 的包 ≈ 18 块 |
+| 2 | `upload_files` / `upload_directory` 按 `HostConfig.ReadonlyRootfs` 选通道 | 只读（本项目常态）走 exec；可写才用 `put_archive`。读不到 attrs 时**按只读处理**——错判的代价不对称 |
+| 3 | 删掉 `LocalShellBackend` 那条回退，改为 `_acquire_managed_sandbox()` 直接抛 | 隔离失效必须是可见失败。项目已经因为"静默降级"栽过一次（seccomp 回退 basic，10.9），不该留第二个出口 |
+| 4 | `AGENTS.md` 不再走 `create_deep_agent(memory=[...])`，改宿主侧读取后拼进 system prompt | 那个参数由框架的 MemoryMiddleware 经 `get_archive` 读文件 —— 在上面那条 404 上必然失败（换成容器路径也一样）。语义没变（本来也是把内容注入上下文） |
+
+顺带修掉的两处"说了假话"：
+
+- `_sync_project_files` 的单文件分支原来不看返回值就记 `Synced ...`，失败也报成功；
+- SSE 的中断检测读的是 `interrupts`，而 LangGraph 在 values 流里放的是 **`__interrupt__`**
+  （tuple of `Interrupt`）。键名不对 → **审批卡从来没弹出来过**，`done.interrupted` 恒为 false，
+  但写入确实被拦住了（既不落库也不报错），于是表现为"点了没反应"。现在两个键都认，
+  并把 `action_requests[0].action` 摊平成前端审批卡要的 `tool_name` / `tool_data`。
+
+#### 10.13.4 测试：17 项，含 4 条反向对照
+
+`src/test/test_sandbox_upload_transport.py`：
+
+| 组 | 覆盖 |
+|---|---|
+| 离线分块（8 项） | 200 KB 随机二进制往返逐字节一致；单条命令 ≤ `MAX_ARG_STRLEN`；块数 = ⌈b64/60000⌉；空载荷；长度不符/缺 base64/解码失败都必须抛；相对路径拒绝 |
+| 真容器（3 项） | **反向对照**：`docker cp`（内部即 `put_archive`）必须报 `read-only`；正向：150 KB 写入后容器内 sha256 与本地一致、暂存文件已清；上传的 `.py` 能在容器里 `python3` 跑出 `UPSTREAM 3.x` |
+| 后门（3 项） | 拿不到沙箱必须抛且消息点名"拒绝在宿主机执行/LocalShell 已移除"；bootstrap 失败同样抛；AST 守卫：`LocalShellBackend` 不许再作为**代码**出现（注释里提到是可以的） |
+| 记忆守则（3 项） | `_agents_md_prompt()` 读到真实内容；AST 守卫 `create_deep_agent` 不许再有 `memory=`；bootstrap 不再上传 AGENTS.md（传了也没人读得到） |
+
+真容器那三条走 **`docker exec` CLI 而不是 SDK**：全量发现式跑时 `test_sandbox_ownership`
+会在进程内替换 docker 客户端，补丁泄漏会让 `docker.from_env()` 变成 Mock
+（与 `test_skill_command_quoting` 同一个坑）。命令走 stdin（`sh -s`）而不是 argv，
+因为 Windows 的 `CreateProcess` 对整条命令行有 32767 字符上限，传 6 万字符的块会
+`WinError 206`——**受限的只是测试这一层，生产走 SDK 的 HTTP，没有这个限制**。
+
+#### 10.13.5 实测
+
+- 上传：`Project uploaded to sandbox: /workspace/src (287 files, 3.7M)`（排除 `.tmp` 后），
+  之后 `Sandbox bootstrap complete`，**再无 `falling back to LocalShell`**。
+- 端到端：`Ran 657 tests … OK`（640 + 17）。**注**：这份记录写于补 `test_interrupt_payload` 之前，
+  加上那 7 项后为 `Ran 664 … OK`（Docker 未跑时 660 + 1 skip）。
+- 演示脚本两遍（`.tmp/demo/demo_run.py`）：
+  - 只读问答「甲醇账面 vs 可用」→ 两遍都出现 **`needs_revision` → `satisfied`**
+    （第二遍还连打回两次），说明审查回路真的在改答案；
+  - 规则拦截：向 `SUP001`（无危化资质）买盐酸 → 正文明确"采购单未创建 + 阻断原因"，
+    `order_create` 有 `tool_start` 但**没有 `tool_result`**（被规则挡在调用前）；
+  - HITL：`order_create` → **`interrupt` 事件出现**（`tool_name` / `lines` / `supplier_code`
+    都在），驳回后模型确认"订单没有生成"，库内仍是 **45 张**（原封不动）；
+  - 巡检 `临期 51 · 失效 88 · 缺口 18 · 在途超期 12`；离线全量两遍都是 `657 … OK`（当时口径）。
+
+#### 10.13.6 仍未解决（同一根因的另一半）
+
+`read_file_bytes` / `download_files` 走的是 `get_archive`，在 tmpfs 上一样读不到
+（10.13.2 第 3、4 行实测）。也就是说：**大文件"走 tar 流没有上限"这条承诺，在加固容器上
+不成立**，只有 `execute("cat ...")` 那条能读到内容（受 10.10 的字符上限约束）。
+
+修法与上传对称（`execute` + 分块 base64 读出），但那是另一轮：
+它牵动 `read_file_bytes` 的返回契约、P5 的下载归属链和前端上传/下载入口，
+不适合在"演示前一天"动。**本轮先把写侧闭环、把降级后门拔掉**，
+读侧的坑记在这里，别让它继续以"没有上限"的名义存在。

@@ -395,13 +395,12 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **`Ran 640 tests … OK`，0 skip**（2026-10-26 上午实测，
+全量发现式运行 **`Ran 664 tests … OK`，0 skip**（2026-10-26 晚实测，
 `python -m unittest discover -s src/test -t .`）。
 
 **这个数字有环境前提，报的时候要连前提一起说**：Docker 守护进程在跑 **且** 至少有一个
 **运行中**的 `erp-sandbox*` 容器——中间那 4 条真容器对照靠它。只起 Docker、但容器是
-`Exited` 的话仍然是 `Ran 636 … OK (skipped=1)`：那 4 条被类级 `skipTest` 折叠，
-**不进 `Ran`，也不是失败**（今天上午就是这个状态，启动一个 warm 容器后才变成 640）。
+`Exited` 的话会少 4 条（被类级 `skipTest` 折叠，**不进 `Ran`，也不是失败**）。
 口径见 `docs/AUTH_DESIGN.md` 10.12.4。
 其中 P3 出站守卫新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22，
 P4 契约守卫新增 48 项：正向 28 + 进程内反向对照 20，
@@ -412,7 +411,10 @@ P6 收口第三项 `read_file` 截断可见性新增 11 项：`test_sandbox_read
 P6 收口第四项 `execute(timeout=)` 真正生效新增 32 项：`test_sandbox_execute_timeout`，
 测试环境清理（超长环境变量 + 静默失效的 `symlink_to`）新增 10 项：`test_env_sanitizer`，
 bootstrap 的预算与失败留痕新增 5 项：`test_sandbox_bootstrap`，
-全仓语法冒烟（含没被 import 的模块）新增 3 项：`test_module_syntax`），
+全仓语法冒烟（含没被 import 的模块）新增 3 项：`test_module_syntax`，
+上传通道（exec 分块 base64）+ 拔掉 LocalShell 后门新增 17 项：
+`test_sandbox_upload_transport`（含 4 条反向对照），
+审批中断键名与载荷形状新增 7 项：`test_interrupt_payload`），
 另有记忆层 34 项需按模块运行、前端三条纯 TS 检查（`npm run check:citations` 17 项 /
 `npm run check:stream-error` 21 项 / `npm run check:history` 45 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
@@ -445,6 +447,8 @@ python -m unittest src.test.test_sandbox_execute_timeout   # 32  execute(timeout
 python -m unittest src.test.test_env_sanitizer             # 10  测试环境清理本身（超长环境变量 + 复原路径不再抛）
 python -m unittest src.test.test_sandbox_bootstrap         # 5   运行时 bootstrap：安装类命令必须显式给预算 + 失败必须留痕
 python -m unittest src.test.test_module_syntax             # 3   冒烟：仓库每个 .py 都要能编译（含没被 import 的）
+python -m unittest src.test.test_sandbox_upload_transport  # 17  上传通道（exec 分块 base64）+ 无 LocalShell 后门
+python -m unittest src.test.test_interrupt_payload         # 7   审批中断：__interrupt__ 键名 + action_requests 摊平
 python -m src.test.test_memory_layer                   # 34  三层记忆
 cd frontend && npm run check:citations                 # 17  引用归一化与告警（纯 TS 模块编译后跑）
 cd frontend && npm run check:stream-error              # 21  SSE 解析 + useChat 的 error 分支接线
