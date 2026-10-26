@@ -8,8 +8,9 @@
 > - `docs/AUTH_DESIGN.md` —— 安全加固 P0–P6 的完整设计与反向对照表（1945 行，**最能体现深度**）
 > - `docs/CITATION.md` / `docs/DEV_SETUP.md` —— 引用溯源设计 / 本地启动与已知坑
 >
-> 代码规模：**58 个提交 / 2026-10-21 → 10-26**，后端**用例数 640**（Docker 在跑时 0 红 0 skip；
-> Docker 未启动时是 `636 + 1 skip`，差的 4 条被类级 `skipTest` 折叠，口径见 `docs/AUTH_DESIGN.md` 10.12.4），
+> 代码规模：**58 个提交 / 2026-10-21 → 10-26**，后端**用例数 640**（前提：Docker 在跑**且**有一个
+> 运行中的 `erp-sandbox*` 容器；不满足时是 `636 + 1 skip`，差的 4 条被类级 `skipTest` 折叠，
+> 既不是失败也不是丢用例，口径见 `docs/AUTH_DESIGN.md` 10.12.4），
 > 记忆层 34 项，前端三条纯 TS 检查 17/21/45 项。
 
 ---
@@ -155,7 +156,7 @@ Next.js ──HTTP/SSE──▶ FastAPI(cookie 身份) ──▶ Agent(17 中间
 | 中间件 | **17** | 15 自研 + 2 框架调用上限 |
 | 子 Agent | **2** | analyst（只读分析）/ order（下单流程） |
 | Mock 数据 | 30 供应商 / **150 物料**（50 × 3 品牌）/ ≥150 批次 / 45 订单 | `SEED=20261020`，基准日 `2026-10-01` |
-| 后端用例 | **640**（Docker 在跑）/ **636 + 1 skip**（未起） | `python -m unittest discover -s src/test -t .` |
+| 后端用例 | **640**（Docker 在跑**且**有运行中的 `erp-sandbox*`）/ **636 + 1 skip**（否则） | `python -m unittest discover -s src/test -t .` |
 | 记忆层用例 | 34 | pytest 风格，需按模块跑 |
 | 前端纯函数检查 | 17 / 21 / 45 | 引用归一化 / SSE 错误分支 / 历史刷新 |
 | 提交 | **56**，5 天 | 2026-10-21 → 10-25 |
@@ -314,9 +315,11 @@ Next.js ──HTTP/SSE──▶ FastAPI(cookie 身份) ──▶ Agent(17 中间
 
 - **现象**：`Container.exec_run` 的签名里根本没有 timeout（`inspect` 实测）。所以 `timeout=5` 与 `timeout=18000` 行为完全相同；宿主侧就算加超时，也只是放弃读取，**容器里的进程照样跑**，下次调用还撞同一个容器。
 - **修法**：容器内 coreutils `timeout` 当**入口进程**：`timeout -k 5 <s> bash -c "cd … && cmd"`。`timeout` 必须在 `argv[0]`（它是父进程，信号才发得到进程组）；传 argv 列表（命令文本里的元字符不会被再解析一次）。
-- **判据**：退出码与墙上时钟**两个都满足**才算超时。只看码会把"命令自己 `timeout 1 sleep 3`"（也是 124）天天误报；只看时钟会把"跑满预算但成功返回 0"判成超时。真机验证：`sleep 5` + `timeout=1` → `exit 124` / **1.12s**；后台 `sleep 40` 超时后 `pgrep` **为空**。
-- **后续（这一刀真正的教训）**：改完之后，"不传 timeout"从"不限时"变成了"120 秒"，而**杀伤半径在另一个文件**——`sandbox_setup.py` 里预装 `matplotlib pandas numpy` 的那条 `pip install` 原本就没传值，冷启动要重新下载，120 秒在慢链路上不够。更糟的是它失败时**没人记**：`if resp.exit_code == 0:` 后面没有 `else`，于是沙箱照常"就绪"，错误推迟到第一次画图才以 `No module named matplotlib` 出现。
-  教训：**改一个默认值的语义时，先 grep 一遍"依赖这个默认值的地方"**；以及"安装类命令必须显式给预算 + 失败必须留痕"要写成用例（`test_sandbox_bootstrap` 5 项）。
+- **判据**：退出码与墙上时钟**两个都满足**才算超时。只看码会把"命令自己 `timeout 1 sleep 3`"（也是 124）天天误报；只看时钟会把"跑满预算但成功返回 0"判成超时。真机验证：`sleep 5` + `timeout=1` → `exit 124` / **1.12s**；`trap '' TERM; sleep 60` + 预算 2s → `exit 137` / **7.09s**（2s 到点 + 5s 宽限补 SIGKILL）。
+- **连"进程真死了吗"都要验对工具**：镜像里**没有 `pgrep` / `ps` / `du`**，而探针写的是 `pgrep … || true`——命令不存在时也返回空，于是"残留为空"永远成立，这条证据是假的。改扫 `/proc/<pid>/comm` + `cmdline` 之后才真拿到 `count=0`。
+- **后续（这一刀真正的教训）**：改完之后，"不传 timeout"从"不限时"变成了"120 秒"，而**杀伤半径在另一个文件**——`sandbox_setup.py` 里预装 `matplotlib pandas numpy` 的那条 `pip install` 原本就没传值。实测：**冷装 81.4s、同 target 重跑 74.4s**（`--no-cache-dir` 下第二次也不便宜），120s 只剩 39s 余量；更糟的是它失败时**没人记**（`if resp.exit_code == 0:` 后面没有 `else`），沙箱照常"就绪"，错误推迟到第一次画图才以 `No module named matplotlib` 出现。
+  处理：显式 `timeout=180`（2.2 倍实测）+ 补 `else` WARNING，并写成用例（`test_sandbox_bootstrap` 5 项）。
+  教训：**改一个默认值的语义时，先 grep 一遍"依赖这个默认值的地方"**。
 
 ### 5.9 假绿：测试只断言"抛异常"，拆掉防线也不红
 

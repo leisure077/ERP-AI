@@ -100,7 +100,19 @@ P2.5 之后这条更硬了：**没有任何自动采纳**。鉴权改造之前�
 |---|---|---|
 | 实例默认值 | `DEFAULT_EXECUTE_TIMEOUT`（**120s**） | 构造参数 `CustomOpenSandbox(timeout=...)` 可覆盖；`execute(timeout=None)` 用它 |
 | 落地方式 | 容器内 `timeout -k 5 <秒数> bash -c "…"` | 到点 SIGTERM，5 秒不退补 SIGKILL；**进程真的死**，不是宿主放弃等待 |
-| 显式传值 | 安装类命令必须传 | `sandbox_setup.py` 里 pip 是 `RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS`=300，go/node 120，java/rust 180 |
+| 显式传值 | 安装类命令必须传 | `sandbox_setup.py` 里 pip 是 `RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS`=**180**，go/node 120，java/rust 180 |
+
+**这些数字是量出来的，不是拍的**（2026-10-26，真容器 Python 3.11.17 / pip 24.0）：
+
+| 场景 | 实测 | 说明 |
+|---|---|---|
+| `pip install matplotlib pandas numpy` 冷装（空 `--target`） | **81.4s** | 真下载，装完 263 MB，三个包 import 通过 |
+| 同一 target 再跑一次（"热装"） | **74.4s** | `--no-cache-dir` 下依然要解析依赖，并不便宜——别以为第二次会秒回 |
+| `sleep 4321 & wait` + `timeout=1` | 1.06s，`exit=124` | `/proc` 扫残留 **0** 个 → 进程真的被杀 |
+| `trap '' TERM; sleep 60` + `timeout=2` | **7.09s**，`exit=137` | 2s 到点 + 5s 宽限补 SIGKILL，宽限参数确实生效 |
+
+> 量残留进程**不要用 `ps` / `pgrep`**：本项目的沙箱镜像里这两个都没有，命令不存在时
+> shell 也返回空输出，看起来就像"残留 0 个"。用 `/proc/<pid>/comm` + `/proc/<pid>/cmdline` 扫。
 
 会发生什么：
 
@@ -112,7 +124,7 @@ P2.5 之后这条更硬了：**没有任何自动采纳**。鉴权改造之前�
 
 **改预算改哪里**：单个调用传 `execute(..., timeout=N)`；bootstrap 这类"整类命令都要更久"的，
 在 `sandbox_setup.py` 里加常量并显式传（**不要靠不传**——不传就是 120s，而且以后默认值一改就跟着漂）。
-调小之前先量：pip 那条带 `--no-cache-dir`，冷启动是重新下载，不是本地装。
+调之前先量：pip 那条带 `--no-cache-dir`，冷装 81s、重跑 74s，都不是本地装的量级。
 
 ## 测试
 
@@ -162,17 +174,20 @@ python -m unittest src.test.test_module_syntax            # 3   冒烟：仓库�
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量**用例数 640 项**（2026-10-26）。`Ran` 的数字取决于 Docker 是否在跑，
+发现式全量**用例数 640 项**（2026-10-26）。`Ran` 的数字取决于环境，
 **报的时候要连前提一起说**：
 
 | 环境 | 输出 | 差在哪 |
 |---|---|---|
-| Docker 在跑 | `Ran 640 tests … OK` | 用例数 = `Ran`，0 skip |
-| Docker 没跑（今天实测） | `Ran 636 tests … OK (skipped=1)` | `TestRealContainerE2E` 的 4 条真容器对照被类级 `setUpClass` 一次 `skipTest` 折成 1 条，**不进 `Ran`** |
+| Docker 在跑 **且**有运行中的 `erp-sandbox*` 容器（今天实测） | `Ran 640 tests … OK` | 用例数 = `Ran`，0 skip |
+| 只起 Docker、容器是 `Exited`（今天上午就是这样） | `Ran 636 tests … OK (skipped=1)` | `TestRealContainerE2E` 的 4 条真容器对照被类级 `setUpClass` 一次 `skipTest` 折成 1 条，**不进 `Ran`** |
+| Docker 没跑 | 同上，636 + 1 skip | 同上 |
+
+注意第二个前提是"**容器**在跑"，不是"**Docker** 在跑"：守护进程起着、容器全是 `Exited` 时，
+那 4 条依旧被折叠（今天上午实测），别把这种状态当成失败。
 
 `640 = 632（10-25 的 632）+ 5（test_sandbox_bootstrap）+ 3（test_module_syntax）`；
 而 10-25 的 632 = 590 + 32 + 10，完整链条见 `docs/AUTH_DESIGN.md` 10.12.4。
-640 这个数今天由用例数对平得出（Docker 未起，没能跑出 `Ran 640`），起来后以 `Ran` 复验。
 
 含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项、P6 收口第三项 `test_sandbox_read_truncation` 新增 11 项、P6 收口第四项 `test_sandbox_execute_timeout` 新增 32 项、测试环境清理 `test_env_sanitizer` 新增 10 项、bootstrap 预算与失败留痕 `test_sandbox_bootstrap` 新增 5 项、全仓语法冒烟 `test_module_syntax` 新增 3 项，
 另有记忆层 34 项：

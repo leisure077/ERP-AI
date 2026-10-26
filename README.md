@@ -395,11 +395,14 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **640 项**（用例数，`python -m unittest discover -s src/test -t .`）。
-今天的实测输出是 **`Ran 636 … OK (skipped=1)`**——因为 Docker Desktop 没在跑，
-`TestRealContainerE2E` 的 4 条真容器对照被类级 `skipTest` 折叠、不进 `Ran`；
-**Docker 在跑时是 `Ran 640 … OK`，0 skip**（10-25 同款环境下实测为 632，本次 +8，
-所以 640 由用例数对平得出，等 Docker 起来后以 `Ran` 复验）。口径见 `docs/AUTH_DESIGN.md` 10.12.4。
+全量发现式运行 **`Ran 640 tests … OK`，0 skip**（2026-10-26 上午实测，
+`python -m unittest discover -s src/test -t .`）。
+
+**这个数字有环境前提，报的时候要连前提一起说**：Docker 守护进程在跑 **且** 至少有一个
+**运行中**的 `erp-sandbox*` 容器——中间那 4 条真容器对照靠它。只起 Docker、但容器是
+`Exited` 的话仍然是 `Ran 636 … OK (skipped=1)`：那 4 条被类级 `skipTest` 折叠，
+**不进 `Ran`，也不是失败**（今天上午就是这个状态，启动一个 warm 容器后才变成 640）。
+口径见 `docs/AUTH_DESIGN.md` 10.12.4。
 其中 P3 出站守卫新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22，
 P4 契约守卫新增 48 项：正向 28 + 进程内反向对照 20，
 P5 下载归属新增 43 项：`test_download_ownership` 36（含进程内反向对照 6）+ `test_download_traversal` +2 +

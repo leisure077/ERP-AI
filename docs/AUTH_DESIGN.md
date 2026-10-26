@@ -1867,10 +1867,17 @@ cmd=[
 | 项 | 结果 |
 |---|---|
 | `sleep 5` + `timeout=1` | `exit=124`，墙上时钟 **1.12s**（不是 5s），含 `[已超时]`，`NEVER` 没打印 → 命令确实没跑完 |
-| 后台进程是否真被杀 | `sleep 40 & wait` + `timeout=1` 之后 `pgrep -af "sleep 40"` **为空** → 不是宿主放弃等待 |
+| 后台进程是否真被杀 | `sleep 40 & wait` + `timeout=1` 之后**残留为空** → 不是宿主放弃等待（判据见下方更正） |
 | 命令自己返回 124 | `timeout 1 sleep 3` + 预算 30s：`exit=124`、1.11s、**不含** `[已超时]` → 不误报 |
 | 超时后容器是否可用 | `echo alive` → `exit=0`，输出 `alive` |
 | `timeout=0` | `ValueError`（文案原文见 10.11.4），命令未下发 |
+
+> **10-26 更正（这条原本是假绿）**：上面"残留为空"最初是用 `pgrep -af` 取的，
+> 但这个镜像里**没有 `pgrep` / `ps` / `du`**（`command -v` 全空）。命令不存在时 shell 返回空输出，
+> 而探针写的是 `pgrep ... || true` —— 于是"没有残留"永远成立，跟进程死没死无关。
+> 现在改用扫 `/proc/<pid>/comm` + `/proc/<pid>/cmdline`（`.tmp/zz_1011_pip_budget.py`），
+> 实测 `sleep 4321 & wait` + `timeout=1` 之后 **count=0**；`trap '' TERM; sleep 60` + `timeout=2`
+> 则 **7.09s / exit=137**（2s 到点 + 5s 宽限补 SIGKILL），两个方向都成立。
 
 #### 10.11.7 明确不做
 
@@ -1894,25 +1901,39 @@ cmd=[
 | `_init_node_runtime` | `apt-get install nodejs npm` | 显式 120 | 不变 |
 | `_init_java_runtime` | `apt-get install default-jdk-headless` | 显式 180，**失败无日志** | 补 `else` → WARNING |
 | `_init_rust_runtime` | `curl \| sh` 装 rustup | 显式 180，**失败无日志** | 补 `else` → WARNING |
-| `_init_python_runtime` | `pip install matplotlib pandas numpy`（`--no-cache-dir`） | **不传 → 吃 120s**，**失败无日志** | `timeout=RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS`（300）+ `else` → WARNING |
+| `_init_python_runtime` | `pip install matplotlib pandas numpy`（`--no-cache-dir`） | **不传 → 吃 120s**，**失败无日志** | `timeout=RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS`（**180**）+ `else` → WARNING |
 
 两点值得记：
 
 1. **这不是"新引入的风格争议"，是与本文件既有约定不一致。** go/node/java/rust 四条早就
    显式传了，只有 pip 这条漏了——而它恰好是最重的一条（三个 wheel + 依赖，`--no-cache-dir`
-   意味着冷启动重新下载）。预算取 300 是按体量给的余量，**冷/热实测还没做**（Docker 未起），
-   量出来若明显富裕就往下调常量，但不能改回"不传"。
+   意味着冷启动重新下载）。
 2. **真正的死因是 `else` 缺失，不是阈值。** 全文件 6 处 `if resp.exit_code == 0:` 里有 3 处
    没有 `else`（pip / java / rust）。超时后 `execute()` 只打一条 WARNING、返回值里带 `[已超时]`，
    而调用方**不看返回值** → 沙箱照常"就绪"，错误推迟到第一次画图才以
    `No module named matplotlib` 的形状冒出来。所以这一刀的验收点不是"数字够不够"，
    而是"失败有没有人记"。
 
+**预算的实测与取值**（`.tmp/zz_1011_pip_budget.py`，2026-10-26，真容器 Python 3.11.17 / pip 24.0）：
+
+| 量什么 | 实测 | 结论 |
+|---|---|---|
+| `pip install …` 冷装（空 `--target`） | **81.4s**，`exit=0` | 装完 263 MB；`import matplotlib/pandas/numpy` → `3.11.2 / 3.1.0 / 2.4.6` |
+| 同一 target 再跑一次（"热装"） | **74.4s** | `--no-cache-dir` 下仍要解析依赖，**别指望第二次秒回** |
+| `sleep 4321 & wait` + `timeout=1` | 1.06s，`exit=124`，`/proc` 残留 **0** | 进程真的被杀 |
+| `trap '' TERM; sleep 60` + `timeout=2` | **7.09s**，`exit=137`，`/proc` 残留 **0** | 到点 SIGTERM + 5s 宽限补 SIGKILL，宽限确实生效 |
+
+据此把常量从 300 调到 **180**（2.2 倍实测，同时与同文件 java/rust 的 180 一致，不引入第二套阈值）。
+判据上的取舍：120（框架默认）对 81s 的实测只剩 39s 余量，网速减半就会踩线；300 则把一次坏失败
+白等两分钟。180 是"给慢一倍的网络留余量、又不掩盖问题"的那个点——真踩线时日志里会有
+`install FAILED`，那行就是调大常量的依据。
+
 测试：`src/test/test_sandbox_bootstrap.py` 5 项——pip 必须显式传值且 `> DEFAULT_EXECUTE_TIMEOUT`
 （引用常量，不写字面量）、四类安装都不得吃默认值、pip/java/rust 失败必须 WARNING 且消息带退出码、
 以及一条反向对照（成功路径**不许** warning，防"永远 warning"也算通过）。
 
-> 未做：冷/热两种条件下的真实耗时（Docker 未启动）。补量之后回来改常量，不动结构。
+> 量残留进程**不能用 `ps` / `pgrep`**：镜像里没有这两个命令，命令缺失时 shell 返回空输出，
+> 看起来就像"残留 0 个"（10.11.6 那条更正就是这么发现的）。用 `/proc/<pid>/comm` + `cmdline`。
 
 ### 10.12 测试侧假红清理（附带，不属于安全面）
 
@@ -1967,11 +1988,18 @@ ValueError: the environment variable is longer than 32767 characters
 | **590** | 10.10 之后（579 + 11）。这是**加载器发现**的用例数 |
 | **586** | 当时 `Ran` 打印的值。`TestRealContainerE2E` 的 4 条被类级 `setUpClass` 一次 `skipTest` 折成 1 条，所以 `Ran` 比用例数少 4 |
 | **632** | 10-25 收尾：590 + 32（10.11）+ 10（环境清理自身）。当天 Docker 在跑，那 4 条真容器对照真的执行，`Ran` 与用例数对齐 |
-| **636** | 10-26 全量（**Docker 没跑**）：640 − 4（e2e 折叠），`OK (skipped=1)` |
-| **640** | 现在（**Docker 在跑**）：632 + 5（`test_sandbox_bootstrap`）+ 3（`test_module_syntax`） |
+| **636** | 10-26 上午两种状态都实测过：Docker 未起、以及 Docker 起着但 `erp-sandbox*` 容器全是 `Exited` → 640 − 4（e2e 折叠），`OK (skipped=1)` |
+| **640** | 现在（**Docker 在跑 且 有运行中的 `erp-sandbox*` 容器**，10-26 上午实测 `Ran 640 … OK`）：632 + 5（`test_sandbox_bootstrap`）+ 3（`test_module_syntax`） |
 
-**所以"632 / 640"只能配着环境说**：Docker 起 → `Ran 640 … OK`；Docker 不起 →
-`Ran 636 … OK (skipped=1)`。差的 4 条不是失败也不是丢用例，是被类级 `skipTest` 折叠掉了
+**所以"632 / 640"只能配着环境说**，而且前提是"**容器**在跑"而不是"**Docker** 在跑"：
+
+| 状态 | 输出 |
+|---|---|
+| Docker 守护进程在跑 + 至少一个运行中的 `erp-sandbox*` | `Ran 640 … OK`，0 skip |
+| Docker 在跑但容器全是 `Exited`（10-26 上午就是这个状态） | `Ran 636 … OK (skipped=1)` |
+| Docker 没跑 | 同上 |
+
+差的 4 条不是失败也不是丢用例，是被类级 `skipTest` 折叠掉了
 （判据：`python -m unittest src.test.test_skill_command_quoting.TestRealContainerE2E`
 会打印 `Ran 0 tests … OK (skipped=1)` —— 4 条折成 1 条）。
 

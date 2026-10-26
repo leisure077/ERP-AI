@@ -28,10 +28,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 #:
 #: **必须显式传，不能靠实例默认值。** `execute()` 的 `timeout` 从 P6 收口第四项起
 #: 真的生效（`docs/AUTH_DESIGN.md` 10.11），不传就吃 `DEFAULT_EXECUTE_TIMEOUT`（120s）。
-#: 这条要装三个重包加依赖，而且带 `--no-cache-dir`——**冷启动是从网上重新下载**，
-#: 120s 在慢链路上不够用。同文件里 go/node 是 120、java/rust 是 180，这条按体量取 300
-#: （冷启动实测还没量；量完若明显富裕，往下调这个常量即可，**不要改成"不传"**）。
-RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS = 300
+#:
+#: 实测（2026-10-26，真容器 `erp-sandbox-warm-63ad44678743`，镜像 Python 3.11.17 / pip 24.0）：
+#: 冷装 **81.4s**（空 `--target`，真下载）、同一 target 再来一次 **74.4s**（`--no-cache-dir`
+#: 下仍要解析依赖，并不便宜）。装完 263 MB，三个包 import 均通过。
+#:
+#: 取 180 = 2.2 倍实测：给"网速慢一半"留余量，同时也是本文件 java/rust 的既有取值，
+#: 不引入第二套阈值。**不要改回"不传"**；真撞上超时（日志会有一条 `install FAILED`）
+#: 就把这个数往上调，别只删掉这行。
+RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS = 180
 
 
 # ============================================================
