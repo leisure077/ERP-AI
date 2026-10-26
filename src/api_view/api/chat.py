@@ -60,6 +60,36 @@ PHASE_LABELS = {
 }
 
 
+def _interrupt_items(chunk: dict):
+    """从 values 流的 chunk 里取出中断条目。
+
+    LangGraph 把中断放在 **`__interrupt__`** 键（`tuple[Interrupt]`）；旧代码只认
+    `interrupts`，于是审批卡从来没弹出来过（`docs/AUTH_DESIGN.md` 10.13）。
+    两个都认，`__interrupt__` 优先 —— 它是框架现在的口径。
+    """
+    return chunk.get("__interrupt__") or chunk.get("interrupts")
+
+
+def _hitl_payload(interrupt_value: dict) -> dict:
+    """把 human-in-the-loop 的中断值摊平成前端审批卡要的形状。
+
+    框架给的是 `{"action_requests": [{"action": {"name": ..., "args": {...}}}]}`，
+    审批卡按"键值表"渲染，所以这里把工具名与参数提到顶层；没有 `action_requests`
+    的形态（例如自定义中断）退回读 `tool_name` / `tool_args`。
+    """
+    requests = interrupt_value.get("action_requests") or []
+    first = requests[0] if requests and isinstance(requests[0], dict) else {}
+    action = first.get("action", first) if isinstance(first, dict) else {}
+    tool_name = action.get("name") or interrupt_value.get("tool_name", "")
+    tool_args = action.get("args") or interrupt_value.get("tool_args") or {}
+    return {
+        "interrupt_type": "hitl_approval",
+        "tool_name": tool_name,
+        "tool_args": tool_args,
+        "order_data": tool_args,
+    }
+
+
 async def stream_chat_response(
     message: str,
     thread_id: str,
@@ -175,8 +205,9 @@ async def stream_chat_response(
                                 })
 
                     # --- 中断检测 ---
-                    if chunk.get("interrupts"):
-                        for interrupt_item in chunk["interrupts"]:
+                    interrupt_items = _interrupt_items(chunk)
+                    if interrupt_items:
+                        for interrupt_item in interrupt_items:
                             interrupt_value = (
                                 interrupt_item.value
                                 if hasattr(interrupt_item, "value")
@@ -192,20 +223,10 @@ async def stream_chat_response(
                                         "extracted_data": interrupt_value.get("current_data", {}),
                                     })
                                 elif "action_requests" in interrupt_value:
-                                    yield sse_event("interrupt", {
-                                        "interrupt_type": "hitl_approval",
-                                        "tool_name": interrupt_value.get("tool_name", ""),
-                                        "tool_args": interrupt_value.get("action_requests", {}),
-                                        "order_data": interrupt_value.get("action_requests", {}),
-                                    })
+                                    yield sse_event("interrupt", _hitl_payload(interrupt_value))
                                 else:
-                                    # 通用中断（interrupt_on 触发的审批）
-                                    yield sse_event("interrupt", {
-                                        "interrupt_type": "hitl_approval",
-                                        "tool_name": interrupt_value.get("tool_name", ""),
-                                        "tool_args": interrupt_value.get("tool_args", interrupt_value),
-                                        "order_data": interrupt_value.get("tool_args", interrupt_value),
-                                    })
+                                    # 通用中断（自定义 backend 的扁平形态）
+                                    yield sse_event("interrupt", _hitl_payload(interrupt_value))
 
                         # 保存当前累积的消息
                         rendered = _render_citations(thread_id, assistant_content)
