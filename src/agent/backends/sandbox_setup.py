@@ -24,6 +24,15 @@ from ..config import SANDBOX_WORK_DIR, SANDBOX_IMAGE
 # 项目根目录（用于定位本地文件同步到沙箱）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
+#: 预装数据分析包（matplotlib / pandas / numpy）的预算。
+#:
+#: **必须显式传，不能靠实例默认值。** `execute()` 的 `timeout` 从 P6 收口第四项起
+#: 真的生效（`docs/AUTH_DESIGN.md` 10.11），不传就吃 `DEFAULT_EXECUTE_TIMEOUT`（120s）。
+#: 这条要装三个重包加依赖，而且带 `--no-cache-dir`——**冷启动是从网上重新下载**，
+#: 120s 在慢链路上不够用。同文件里 go/node 是 120、java/rust 是 180，这条按体量取 300
+#: （冷启动实测还没量；量完若明显富裕，往下调这个常量即可，**不要改成"不传"**）。
+RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS = 300
+
 
 # ============================================================
 # 加固失败异常
@@ -324,10 +333,19 @@ def _init_python_runtime(sandbox: CustomOpenSandbox):
     resp = sandbox.execute(
         "mkdir -p /workspace/python-packages && "
         "python3 -m pip install --no-cache-dir --target /workspace/python-packages "
-        "matplotlib pandas numpy -q 2>&1 | tail -5"
+        "matplotlib pandas numpy -q 2>&1 | tail -5",
+        timeout=RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS,
     )
     if resp.exit_code == 0:
         sandbox_logger.info("Python packages installed: matplotlib, pandas, numpy")
+    else:
+        # 没有这个 else 的时候，这条失败是**半静默**的：超时/断网/装不上都只会在
+        # `execute()` 那层留一条 WARNING 与返回值里的 `[已超时]`，而调用方不看返回值，
+        # 于是沙箱照常"就绪"，错误推迟到第一次画图时才以 `No module named matplotlib`
+        # 的形状出现，排查成本全落在别人身上（`docs/AUTH_DESIGN.md` 10.11.7）。
+        sandbox_logger.warning(
+            f"Python packages install FAILED (exit={resp.exit_code}): {resp.output.strip()[:300]}"
+        )
 
 
 def _init_go_runtime(sandbox: CustomOpenSandbox):
@@ -386,6 +404,9 @@ def _init_java_runtime(sandbox: CustomOpenSandbox):
     )
     if resp.exit_code == 0:
         sandbox_logger.info(f"Java installed: {resp.output.strip()}")
+    else:
+        # 与 pip 那条同一个理由：安装失败不许静默（go/node 早就有 else，java/rust 漏了）。
+        sandbox_logger.warning(f"Java install failed: {resp.output}")
 
 
 def _init_rust_runtime(sandbox: CustomOpenSandbox):
@@ -403,6 +424,9 @@ def _init_rust_runtime(sandbox: CustomOpenSandbox):
     )
     if resp.exit_code == 0:
         sandbox_logger.info(f"Rust installed: {resp.output.strip()}")
+    else:
+        # 同 java：`curl | sh` 这种一步到位的安装最容易"看起来成功"，失败必须留痕。
+        sandbox_logger.warning(f"Rust install failed: {resp.output}")
 
 
 # ============================================================
