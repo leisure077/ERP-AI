@@ -43,6 +43,12 @@ def _upload_project_to_sandbox(sandbox) -> bool:
         ".env", ".env.*", "*.pem", "*.key",
         ".eggs", "*.pyc", "*.pyo", ".DS_Store", ".docker",
         "*.png", "*.jpg", "*.jpeg", "*.gif",  # 生成物不传
+        # `.tmp` 是探针/对照脚本与日志的落点（gitignored，见 .gitignore:57）。
+        # 漏掉它的时候实测：整包 81.5 MB 里 **78.4 MB 是 `.tmp`**（10-23 遗留的
+        # Chrome profile + 一次性日志），上传直接超时 → `_upload_project_to_sandbox`
+        # 返回 False → 整个沙箱降级成 LocalShell（在**宿主机**跑模型生成的代码）。
+        # 调试产物一律不进沙箱，和 node_modules 同类。
+        ".tmp",
     ]
 
     def _should_skip(rel_path: str) -> bool:
