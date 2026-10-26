@@ -9,7 +9,9 @@ from typing import Optional
 from pathlib import Path
 
 from deepagents import create_deep_agent, RubricMiddleware
-from deepagents.backends import CompositeBackend, StoreBackend, LocalShellBackend
+# 刻意不 import LocalShellBackend：它曾经是沙箱失败时的降级出口，
+# 会把模型生成的代码放到宿主机上执行（10.13）。没有它，就没有这个后门。
+from deepagents.backends import CompositeBackend, StoreBackend
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
     ToolCallLimitMiddleware,
@@ -78,16 +80,18 @@ def _upload_project_to_sandbox(sandbox) -> bool:
         tar_stream.seek(0)
         data = tar_stream.read()
 
-        # 仅使用 BaseSandbox 的公开协议上传；这样 SandboxBackendProxy 热替换
-        # 底层容器后，项目上传仍能工作，且不会依赖 Docker 私有 _container。
+        # 用 exec + 分块 base64 写进去，而不是 `upload_files`（→ `put_archive`）：
+        # 加固容器的 rootfs 是只读的，`put_archive` 经 daemon 的 graphdriver 落盘、
+        # 不穿 tmpfs 挂载，必然 400 `container rootfs is marked read-only`。
+        # 函数在 main_agent 里 import，避免模块级循环依赖。
+        from .backends.custom_opensandbox import write_bytes_via_exec
+
         archive_path = "/tmp/erp-agent-project.tar.gz"
-        responses = sandbox.upload_files([(archive_path, data)])
-        errors = [getattr(item, "error", None) for item in responses]
-        if not responses or any(errors):
-            raise RuntimeError(f"archive upload failed: {errors or 'no response'}")
+        write_bytes_via_exec(sandbox, archive_path, data)
 
         unpack = sandbox.execute(
-            f"tar -xzf '{archive_path}' -C '{remote_dir}' && rm -f '{archive_path}'"
+            f"tar -xzf '{archive_path}' -C '{remote_dir}' && rm -f '{archive_path}'",
+            timeout=180,
         )
         if unpack.exit_code != 0:
             raise RuntimeError(f"archive extraction failed: {unpack.output}")
@@ -108,7 +112,9 @@ def _upload_project_to_sandbox(sandbox) -> bool:
         )
         return True
     except Exception as e:
-        agent_logger.warning(f"Project upload to sandbox failed (non-fatal): {e}")
+        # 这里不再叫 "non-fatal"：`bootstrap_sandbox` 会把它变成一次可见的失败，
+        # 而 `_acquire_managed_sandbox` 会拒绝在没有沙箱的情况下建 Agent。
+        agent_logger.error(f"Project upload to sandbox failed: {e}")
         return False
 
 
@@ -136,6 +142,31 @@ def bootstrap_sandbox(sandbox) -> None:
         raise RuntimeError(f"core Skills bootstrap failed: {skills_copy.output}")
 
     agent_logger.info("Sandbox bootstrap complete: project + core Skills restored")
+
+
+def _agents_md_prompt() -> str:
+    """把 `AGENTS.md` 的内容读出来，作为系统提示词的一段。
+
+    为什么不给 `create_deep_agent(memory=[...])`：那个参数由框架的 MemoryMiddleware
+    经 **backend 的 archive API** 读文件，而加固容器的可写面全是 tmpfs，
+    `get_archive` 只认 rootfs —— 实测 `/workspace/AGENTS.md` 直接 404、
+    `get_archive("/workspace")` 只回一个空挂载点。宿主机绝对路径更不行（沙箱里没有 C:）。
+    所以改成宿主侧读、拼提示词：语义相同（MemoryMiddleware 本来也是把内容注入上下文），
+    但不再依赖一个在 tmpfs 上必然失败的能力。`docs/AUTH_DESIGN.md` 10.13。
+
+    读不到不算致命：没有这段守则，Agent 仍然能用工具，只是少了行为约束；
+    这种情况必须留一条 WARNING，别让它静默消失。
+    """
+    path = MEMORY_DIR / "AGENTS.md"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        agent_logger.warning(f"AGENTS.md 读不到，跳过记忆守则注入：{exc}")
+        return ""
+    if not text:
+        agent_logger.warning(f"AGENTS.md 是空文件，跳过记忆守则注入：{path}")
+        return ""
+    return text
 
 
 def _load_skills_prompt(skills_dir: Path) -> str:
@@ -218,6 +249,39 @@ def _grader_model(model):
         return model
 
 
+def _acquire_managed_sandbox(user_context):
+    """领取一个**可用的** Docker 沙箱；拿不到就抛，绝不降级到宿主机。
+
+    返回 `(proxy, manager)`。Proxy 是稳定句柄（容器重建后仍可用），注册进
+    `sandbox_holder` 供工具侧按身份取用。
+
+    为什么这里必须抛（`docs/AUTH_DESIGN.md` 10.13）：以前失败会退成
+    `LocalShellBackend(virtual_mode=True)`，于是"代码在沙箱里执行"这句承诺在
+    Docker 一有毛病时不成立，而调用方只看到一条 WARNING。这个项目已经因为
+    "静默降级"栽过一次（seccomp 回退 basic），不该再留第二个出口。
+    """
+    from .backends.sandbox_holder import set_sandbox
+    from .backends.sandbox_manager import sandbox_manager
+    from .backends.sandbox_proxy import SandboxBackendProxy
+
+    try:
+        raw_sandbox = sandbox_manager.get_sandbox(user_context.user_id)
+        sandbox_backend = SandboxBackendProxy(raw_sandbox)
+        bootstrap_sandbox(sandbox_backend)
+    except Exception as e:
+        raise RuntimeError(
+            "沙箱不可用，拒绝在宿主机执行模型生成的代码（LocalShell 回退已移除）。"
+            f"请确认 Docker Desktop 在运行且 warm pool 能建容器。原始错误：{e}"
+        ) from e
+
+    set_sandbox(sandbox_backend, user_context.user_id)
+    agent_logger.info(
+        f"Using managed Docker sandbox for {user_context.user_id}: "
+        f"{sandbox_backend.container_name}"
+    )
+    return sandbox_backend, sandbox_manager
+
+
 def create_main_agent(
     user_context: Optional[ProcurementContext] = None,
     checkpointer=None,
@@ -254,31 +318,11 @@ def create_main_agent(
 
     # ===== 2. Backend - Manager + Stable Proxy + CompositeBackend =====
     # Manager 负责用户级领取/恢复/重建；Proxy 保持 Agent 已持有的后端引用稳定。
-    sandbox_manager_instance = None
-    managed_sandbox = False
-    try:
-        from .backends.sandbox_manager import sandbox_manager
-        from .backends.sandbox_proxy import SandboxBackendProxy
-        from .backends.sandbox_holder import set_sandbox
-
-        raw_sandbox = sandbox_manager.get_sandbox(user_context.user_id)
-        sandbox_backend = SandboxBackendProxy(raw_sandbox)
-        bootstrap_sandbox(sandbox_backend)
-        sandbox_manager_instance = sandbox_manager
-        managed_sandbox = True
-        # 注册的是稳定 Proxy，而不是会在重建后失效的原始 Docker 连接。
-        set_sandbox(sandbox_backend, user_context.user_id)
-        agent_logger.info(
-            f"Using managed Docker sandbox for {user_context.user_id}: "
-            f"{sandbox_backend.container_name}"
-        )
-    except Exception as e:
-        agent_logger.warning(
-            f"Managed Docker sandbox unavailable ({e}), falling back to LocalShell"
-        )
-        sandbox_backend = LocalShellBackend(virtual_mode=True)
-        from .backends.sandbox_holder import set_sandbox
-        set_sandbox(None, user_context.user_id)
+    # **拿不到就抛**：以前这里会降级成 LocalShellBackend，等于让模型生成的代码
+    # 在宿主机上跑（`docs/AUTH_DESIGN.md` 10.13）。隔离失效必须是可见的失败，
+    # 不能是一条 WARNING 之后照常开工。
+    sandbox_backend, sandbox_manager_instance = _acquire_managed_sandbox(user_context)
+    managed_sandbox = True
 
     # deepagents >= 0.7 要求传入已初始化的 Backend 实例，
     # 不再接受旧版的 backend factory。
@@ -427,6 +471,10 @@ def create_main_agent(
     )
     if DEFAULT_MEMORY_CONFIG.memory_tools_enabled:
         system_prompt += MEMORY_USAGE_PROMPT
+    # 记忆层守则（原 `create_deep_agent(memory=[...])`，改由提示词注入，理由见函数注释）
+    agents_prompt = _agents_md_prompt()
+    if agents_prompt:
+        system_prompt += "\n\n" + agents_prompt
     # 注入子Agent委派上下文协议
     if delegation_prompt:
         system_prompt += delegation_prompt
@@ -444,7 +492,8 @@ def create_main_agent(
         middleware=middlewares,
         subagents=subagents if subagents else None,
         skills=None,
-        memory=[str(MEMORY_DIR / "AGENTS.md")],
+        # 刻意不传 memory=：那条路依赖 archive API，而加固容器的可写面是 tmpfs，
+        # get_archive 只认 rootfs（必然 404）。守则改由 system_prompt 注入，见 _agents_md_prompt。
         backend=composite_backend,
         interrupt_on=INTERRUPT_ON_TOOLS,
         checkpointer=checkpointer,

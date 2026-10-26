@@ -517,9 +517,10 @@ def _sync_project_files(sandbox: CustomOpenSandbox):
                 else:
                     sandbox_logger.warning(f"Sync {desc} failed: {result}")
             elif local_path.is_file():
-                # 单文件：直接写入
+                # 单文件：走 exec 通道（只读 rootfs 上 `put_archive` 必然 400）。
+                # 以前这里不看返回值就记 "Synced"，于是失败也照样报成功 —— 假绿。
                 content = local_path.read_bytes()
-                sandbox.upload_files([(remote_path, content)])
+                sandbox.upload_bytes_via_exec(remote_path, content)
                 sandbox_logger.info(f"Synced {desc}: {local_path} -> {remote_path}")
                 synced += 1
             else:

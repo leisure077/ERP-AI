@@ -58,6 +58,26 @@ TIMEOUT_KILL_GRACE_SECONDS = 5      # `timeout -k`：TERM 之后多久补 KILL
 TIMEOUT_EXIT_CODE = 124             # GNU timeout 的"到点了"固定退出码
 TIMEOUT_KILLED_EXIT_CODE = 137      # 128+9：补刀，或进程被外部 SIGKILL（例如 OOM）杀掉
 
+# ------------------------------------------------------------
+# 上传通道（exec + 分块 base64）
+# ------------------------------------------------------------
+#
+# 为什么不用 Docker 的 `put_archive`：加固容器的 rootfs 是**只读**的
+# （`ReadonlyRootfs=true`，可写面只有 tmpfs 的 `/tmp` `/workspace` `/skills`），
+# 而 `put_archive` 经 daemon 的 graphdriver 落盘、**不穿 tmpfs 挂载**，于是必然 400：
+#
+#     container rootfs is marked read-only
+#
+# 实测 1 KB 也传不进去，与体积无关（`docs/AUTH_DESIGN.md` 10.13）。
+# 而 `execute()` 是在容器里跑进程，天然看得到 tmpfs —— 所以上传只能走 exec：
+# base64 分块 append 到暂存文件，再在容器内 `base64 -d` 解码，最后双向校验长度。
+#
+# 块大小：每条命令会变成 `bash -c "cd <workdir> && printf ... >> <path>"` 的**一个**
+# argv 元素，受 Linux `MAX_ARG_STRLEN`（131072 字节/参数）约束。取 60000 留一半余量，
+# 代价只是多几次 exec（0.8 MB 的包 ≈ 18 块 ≈ 2 秒）。
+EXEC_UPLOAD_CHUNK_CHARS = 60_000
+LINUX_MAX_ARG_STRLEN = 131_072
+
 
 def _timeout_notice(seconds: int, exit_code: int, grace: int) -> str:
     """超时也要看得见（和 10.10 那条同一个理由：非零退出码本身不解释自己）。"""
@@ -78,6 +98,57 @@ def _timeout_notice(seconds: int, exit_code: int, grace: int) -> str:
         "即 `CustomOpenSandbox(timeout=...)` 那个参数，默认 `DEFAULT_EXECUTE_TIMEOUT`）。\n"
         + "!" * 24
     )
+
+
+def write_bytes_via_exec(sandbox, remote_path: str, data: bytes, *, timeout: int = 120) -> None:
+    """把 `data` 原样写进容器内的 `remote_path`（exec + 分块 base64）。
+
+    刻意做成**模块级函数、只依赖 `sandbox.execute()`**：这样它对
+    `CustomOpenSandbox` 和 `SandboxBackendProxy` 一视同仁（Proxy 只暴露公开协议，
+    没有 `upload_bytes_via_exec`）。上传逻辑只有这一份，避免"两套实现各自漂移"。
+
+    失败一律抛 `IOError`，不返回错误对象：调用方要么拿到"已按字节落盘"的事实，
+    要么拿到异常。半传成功是最坏的结果——它会让上层以为环境就绪。
+
+    为什么必须走 exec：加固容器的 rootfs 只读，`put_archive` 经 daemon 的 graphdriver
+    落盘、不穿 tmpfs 挂载，必然 400（见 `EXEC_UPLOAD_CHUNK_CHARS` 上方的注释）。
+    """
+    if not remote_path.startswith("/"):
+        raise ValueError(f"remote_path 必须是绝对路径：{remote_path!r}")
+
+    b64 = base64.b64encode(data).decode("ascii")
+    parent = remote_path.rsplit("/", 1)[0] or "/"
+    staging = remote_path + ".b64"
+
+    def run(command: str, what: str) -> str:
+        resp = sandbox.execute(command, timeout=timeout)
+        if resp.exit_code != 0:
+            raise IOError(
+                f"{what}失败（exit={resp.exit_code}）：{resp.output.strip()[:300]}"
+            )
+        return resp.output
+
+    run(f"mkdir -p {shlex.quote(parent)}", "创建目标目录")
+    run("command -v base64 >/dev/null 2>&1", "检查容器内是否有 base64")
+    run(f": > {shlex.quote(staging)}", "清空暂存文件")
+
+    # chunk 只含 [A-Za-z0-9+/=]，单引号包裹不会再被 shell 解释。
+    total = (len(b64) + EXEC_UPLOAD_CHUNK_CHARS - 1) // EXEC_UPLOAD_CHUNK_CHARS
+    for index, start in enumerate(range(0, len(b64), EXEC_UPLOAD_CHUNK_CHARS), 1):
+        chunk = b64[start:start + EXEC_UPLOAD_CHUNK_CHARS]
+        run(f"printf '%s' '{chunk}' >> {shlex.quote(staging)}",
+            f"写入第 {index}/{total} 块")
+
+    staged = run(f"wc -c < {shlex.quote(staging)}", "校验暂存长度").strip()
+    if staged != str(len(b64)):
+        raise IOError(f"暂存长度不符：期望 {len(b64)}，容器里是 {staged!r}")
+
+    run(f"base64 -d {shlex.quote(staging)} > {shlex.quote(remote_path)}", "解码到目标文件")
+    run(f"rm -f {shlex.quote(staging)}", "清理暂存文件")
+
+    size = run(f"wc -c < {shlex.quote(remote_path)}", "校验目标长度").strip()
+    if size != str(len(data)):
+        raise IOError(f"目标长度不符：期望 {len(data)}，容器里是 {size!r}")
 
 
 def _read_file_truncation_notice(path: str) -> str:
@@ -577,29 +648,64 @@ class CustomOpenSandbox(BaseSandbox):
         except Exception as e:
             return f"Download failed: {e}"
 
+    # ------------------------------------------------------------
+    # 上传：只读 rootfs 下唯一可行的通道
+    # ------------------------------------------------------------
+    def rootfs_is_readonly(self) -> bool:
+        """容器 rootfs 是否只读。读不到 `attrs` 时按"只读"处理。
+
+        错判的代价不对称：按只读处理最坏是多走 exec（慢一点，但两条路都能用）；
+        按可写处理则会在只读容器上用 `put_archive`，必然 400。
+        """
+        try:
+            return bool(self._container.attrs["HostConfig"].get("ReadonlyRootfs"))
+        except Exception:
+            return True
+
+    def upload_bytes_via_exec(self, remote_path: str, data: bytes, *, timeout: int = 120) -> None:
+        """把 `data` 原样写到容器内 `remote_path`（实现见模块级 `write_bytes_via_exec`）。
+
+        保留成方法是为了让"拿到容器对象就直接用"的调用方不必 import 模块函数；
+        逻辑只有一份，Proxy 那条路走模块函数。
+        """
+        write_bytes_via_exec(self, remote_path, data, timeout=timeout)
+
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
-        """上传文件到容器（tar 流方式）"""
+        """上传文件到容器。
+
+        只读 rootfs（本项目的常态）走 exec + 分块 base64；可写 rootfs 才用 `put_archive`
+        的 tar 流（快，但在加固容器上必然失败）。
+        """
         results = []
+        readonly = self.rootfs_is_readonly()
         for path, content in files:
             try:
-                dir_name = "/".join(path.rstrip("/").split("/")[:-1]) or "/"
-                file_name = path.split("/")[-1]
+                if readonly:
+                    self.upload_bytes_via_exec(path, content)
+                else:
+                    dir_name = "/".join(path.rstrip("/").split("/")[:-1]) or "/"
+                    file_name = path.split("/")[-1]
 
-                tar_stream = io.BytesIO()
-                with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-                    info = tarfile.TarInfo(name=file_name)
-                    info.size = len(content)
-                    tar.addfile(info, io.BytesIO(content))
-                tar_stream.seek(0)
+                    tar_stream = io.BytesIO()
+                    with tarfile.open(fileobj=tar_stream, mode="w") as tar:
+                        info = tarfile.TarInfo(name=file_name)
+                        info.size = len(content)
+                        tar.addfile(info, io.BytesIO(content))
+                    tar_stream.seek(0)
+                    self._container.put_archive(dir_name, tar_stream.read())
 
-                self._container.put_archive(dir_name, tar_stream.read())
                 results.append(FileUploadResponse(path=path, error=None))
             except Exception as e:
                 results.append(FileUploadResponse(path=path, error=str(e)))
         return results
 
     def upload_directory(self, local_dir: str, remote_dir: str) -> str:
-        """上传整个目录到沙箱（tar 打包传输）"""
+        """上传整个目录到沙箱：先打成 tar.gz，再走 exec 通道写进去。
+
+        与 `upload_files` 同一个理由：`put_archive` 在只读 rootfs 上必然 400。
+        返回值保留"字符串 + 前缀"的老约定（`OK:` / `Error:` / `Upload directory failed:`），
+        因为 `_sync_project_files` 是按前缀判断的。
+        """
         from pathlib import Path
         local_path = Path(local_dir)
         if not local_path.exists():
@@ -608,12 +714,20 @@ class CustomOpenSandbox(BaseSandbox):
         tar_stream = io.BytesIO()
         with tarfile.open(fileobj=tar_stream, mode="w:gz") as tar:
             tar.add(str(local_path), arcname=".")
-        tar_stream.seek(0)
+        payload = tar_stream.getvalue()
 
+        archive = "/tmp/zz-upload.tar.gz"
         try:
-            self.execute(f"mkdir -p {shlex.quote(remote_dir)}")
-            self._container.put_archive(remote_dir, tar_stream.read())
-            return f"OK: uploaded {local_dir} -> {remote_dir}"
+            self.execute(f"mkdir -p {shlex.quote(remote_dir)}", timeout=60)
+            self.upload_bytes_via_exec(archive, payload)
+            unpack = self.execute(
+                f"tar -xzf {shlex.quote(archive)} -C {shlex.quote(remote_dir)} && "
+                f"rm -f {shlex.quote(archive)}",
+                timeout=180,
+            )
+            if unpack.exit_code != 0:
+                return f"Upload directory failed: extract exit={unpack.exit_code} {unpack.output.strip()[:200]}"
+            return f"OK: uploaded {local_dir} -> {remote_dir} ({len(payload)} bytes)"
         except Exception as e:
             return f"Upload directory failed: {e}"
 
