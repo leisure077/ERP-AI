@@ -304,7 +304,8 @@ LangGraph checkpoint + 该 thread 的下载文件），并在 `conversations` �
 
 配套验证（每阶段都跑）：`python -m unittest discover -s src/test -t .`（P1 之后基线 304 项，
 P2 之后 336 项，P2.5 之后 365 项，P3 之后 464 项，P4 之后 512 项，P5 之后 555 项，P6 之后 579 项，
-10.10 之后 590 项，**10.11 + 测试环境清理之后 632 项**；口径见 10.12.4）
+10.10 之后 590 项，10.11 + 测试环境清理之后 632 项，**bootstrap 收尾 + 语法冒烟之后 640 项
+（Docker 未跑时 636 + 1 skip）**；口径见 10.12.4）
 + `python -m src.test.test_memory_layer`（34 项）+ `npx tsc --noEmit`；
 越权与穿越用真实 HTTP 断言，不接受"只测函数返回值"的假绿 —— 上一轮 resume 422 正是因为
 评测都走进程内 `Command(resume=...)` 才躲过所有测试。
@@ -1877,7 +1878,41 @@ cmd=[
   要覆盖需要 cgroup 级治理（与"沙箱资源治理"同一条线，不是这一刀）。
 - 不做"宿主侧超时轮询 + 断流"作为第二道：它做不到杀进程，只会造出"看起来超时了其实还在跑"
   的假象（10.11.1 推论 1）。
-- 不改超时默认值口径：仍是 `DEFAULT_EXECUTE_TIMEOUT`（120s，见 `docs/DEV_SETUP.md`）。
+- 不改超时默认值口径：仍是 `DEFAULT_EXECUTE_TIMEOUT`（120s），落地位置与改法见
+  `docs/DEV_SETUP.md` 的「沙箱命令超时」一节。
+
+#### 10.11.8 收尾（2026-10-26）：bootstrap 的预算与失败留痕
+
+10.11 合入后，第二天交叉核对时发现这一刀留了一个**下游**：`execute` 一旦真的限量，
+"不传 timeout"就从"不限时"变成了"120 秒"，而 `sandbox_setup.py` 里有几条长命令原本是不传的。
+
+事实（`ast` 遍历 `sandbox_setup.py` 全部 11 处 `sandbox.execute(`）：
+
+| 位置 | 命令 | 改前 | 改后 |
+|---|---|---|---|
+| `_init_go_runtime` | `wget` Go 包 + 解压 | 显式 120 | 不变 |
+| `_init_node_runtime` | `apt-get install nodejs npm` | 显式 120 | 不变 |
+| `_init_java_runtime` | `apt-get install default-jdk-headless` | 显式 180，**失败无日志** | 补 `else` → WARNING |
+| `_init_rust_runtime` | `curl \| sh` 装 rustup | 显式 180，**失败无日志** | 补 `else` → WARNING |
+| `_init_python_runtime` | `pip install matplotlib pandas numpy`（`--no-cache-dir`） | **不传 → 吃 120s**，**失败无日志** | `timeout=RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS`（300）+ `else` → WARNING |
+
+两点值得记：
+
+1. **这不是"新引入的风格争议"，是与本文件既有约定不一致。** go/node/java/rust 四条早就
+   显式传了，只有 pip 这条漏了——而它恰好是最重的一条（三个 wheel + 依赖，`--no-cache-dir`
+   意味着冷启动重新下载）。预算取 300 是按体量给的余量，**冷/热实测还没做**（Docker 未起），
+   量出来若明显富裕就往下调常量，但不能改回"不传"。
+2. **真正的死因是 `else` 缺失，不是阈值。** 全文件 6 处 `if resp.exit_code == 0:` 里有 3 处
+   没有 `else`（pip / java / rust）。超时后 `execute()` 只打一条 WARNING、返回值里带 `[已超时]`，
+   而调用方**不看返回值** → 沙箱照常"就绪"，错误推迟到第一次画图才以
+   `No module named matplotlib` 的形状冒出来。所以这一刀的验收点不是"数字够不够"，
+   而是"失败有没有人记"。
+
+测试：`src/test/test_sandbox_bootstrap.py` 5 项——pip 必须显式传值且 `> DEFAULT_EXECUTE_TIMEOUT`
+（引用常量，不写字面量）、四类安装都不得吃默认值、pip/java/rust 失败必须 WARNING 且消息带退出码、
+以及一条反向对照（成功路径**不许** warning，防"永远 warning"也算通过）。
+
+> 未做：冷/热两种条件下的真实耗时（Docker 未启动）。补量之后回来改常量，不动结构。
 
 ### 10.12 测试侧假红清理（附带，不属于安全面）
 
@@ -1922,7 +1957,7 @@ ValueError: the environment variable is longer than 32767 characters
 `test_env_restore_path_no_longer_raises` 直接复现根因那两步（`clear()` + `update(原件)`），
 `test_no_oversized_variable_survives_in_environ` 扫全环境而不是只看已知名字。
 
-#### 10.12.4 数字对平（579 / 586 / 590 / 632 各是什么）
+#### 10.12.4 数字对平（579 / 586 / 590 / 632 / 636 / 640 各是什么）
 
 之前 `AUTH_DESIGN` 写 590、而跑出来是 586，差的 4 条不是漏回填，是**统计口径**：
 
@@ -1931,11 +1966,17 @@ ValueError: the environment variable is longer than 32767 characters
 | **579** | 10.10 之前（P6 完成时）的用例数 |
 | **590** | 10.10 之后（579 + 11）。这是**加载器发现**的用例数 |
 | **586** | 当时 `Ran` 打印的值。`TestRealContainerE2E` 的 4 条被类级 `setUpClass` 一次 `skipTest` 折成 1 条，所以 `Ran` 比用例数少 4 |
-| **632** | 现在：590 + 32（10.11）+ 10（环境清理自身）。环境修好后那 4 条真容器对照**真的跑起来**（不再折叠），`Ran` 与用例数重新对齐 |
+| **632** | 10-25 收尾：590 + 32（10.11）+ 10（环境清理自身）。当天 Docker 在跑，那 4 条真容器对照真的执行，`Ran` 与用例数对齐 |
+| **636** | 10-26 全量（**Docker 没跑**）：640 − 4（e2e 折叠），`OK (skipped=1)` |
+| **640** | 现在（**Docker 在跑**）：632 + 5（`test_sandbox_bootstrap`）+ 3（`test_module_syntax`） |
 
-最终实测：`Ran 632 tests … OK`，**0 skip 0 红**。两条链接用例在本机是靠 `mklink /J`
-目录联接真正跑起来的（`resolve()` 同样会穿过 junction，判据不变），
-所以它们不再是"永远 skip 的摆设"，也不再是"没靶子却断言"的假红。
+**所以"632 / 640"只能配着环境说**：Docker 起 → `Ran 640 … OK`；Docker 不起 →
+`Ran 636 … OK (skipped=1)`。差的 4 条不是失败也不是丢用例，是被类级 `skipTest` 折叠掉了
+（判据：`python -m unittest src.test.test_skill_command_quoting.TestRealContainerE2E`
+会打印 `Ran 0 tests … OK (skipped=1)` —— 4 条折成 1 条）。
+
+两条链接用例在本机是靠 `mklink /J` 目录联接真正跑起来的（`resolve()` 同样会穿过 junction，
+判据不变），所以它们不再是"永远 skip 的摆设"，也不再是"没靶子却断言"的假红。
 
 
 

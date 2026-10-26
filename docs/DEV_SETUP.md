@@ -91,6 +91,29 @@ P2.5 之后这条更硬了：**没有任何自动采纳**。鉴权改造之前�
 
 前端若启动失败，见下面「已知环境问题」第 2 条。
 
+## 沙箱命令超时
+
+`CustomOpenSandbox.execute(command, timeout=...)` 的 `timeout` **从 P6 收口第四项起真的生效**
+（设计见 `docs/AUTH_DESIGN.md` 10.11）。三条口径，改沙箱相关代码前先看：
+
+| 项 | 值 / 行为 | 说明 |
+|---|---|---|
+| 实例默认值 | `DEFAULT_EXECUTE_TIMEOUT`（**120s**） | 构造参数 `CustomOpenSandbox(timeout=...)` 可覆盖；`execute(timeout=None)` 用它 |
+| 落地方式 | 容器内 `timeout -k 5 <秒数> bash -c "…"` | 到点 SIGTERM，5 秒不退补 SIGKILL；**进程真的死**，不是宿主放弃等待 |
+| 显式传值 | 安装类命令必须传 | `sandbox_setup.py` 里 pip 是 `RUNTIME_PIP_INSTALL_TIMEOUT_SECONDS`=300，go/node 120，java/rust 180 |
+
+会发生什么：
+
+- **成功**：行为与以前完全一致，只多了一层很薄的包装。
+- **超时**：`exit_code` 是 `124`（到点 SIGTERM）或 `137`（补刀 / 被 OOM 杀），
+  返回值末尾附 `[已超时]` 段，`sandbox_logger` 打一条 WARNING（带秒数、退出码、命令前 200 字符）。
+- **判定条件**：退出码 ∈ {124,137} **且** 墙上时钟到点，两个都满足才算。
+  所以命令自己写 `timeout 1 sleep 3` 返回 124 不会被误报成本次超时。
+
+**改预算改哪里**：单个调用传 `execute(..., timeout=N)`；bootstrap 这类"整类命令都要更久"的，
+在 `sandbox_setup.py` 里加常量并显式传（**不要靠不传**——不传就是 120s，而且以后默认值一改就跟着漂）。
+调小之前先量：pip 那条带 `--no-cache-dir`，冷启动是重新下载，不是本地装。
+
 ## 测试
 
 ```bash
@@ -122,6 +145,8 @@ python -m unittest src.test.test_skill_command_quoting   # 22  sandbox.execute �
 python -m unittest src.test.test_openapi_contract        # 53  OpenAPI 契约守卫：清单↔产物↔依赖图/AST（正向 29 + 反向对照 24）
 python -m unittest src.test.test_container_skill_surface  # 12  容器侧技能面：AST 原语清单↔显式清单双向核对 + 指令面 + 同步集合 + 审批档位
 python -m unittest src.test.test_sandbox_hardening        # 12  沙箱加固：seccomp 传**内容**、档案前置校验、取消静默降级
+python -m unittest src.test.test_sandbox_bootstrap        # 5   运行时 bootstrap：安装类命令必须显式给预算 + 失败必须留痕
+python -m unittest src.test.test_module_syntax            # 3   冒烟：仓库每个 .py 都要能编译（含没被 import 的）
 
 # P4 交付时另有两份**一次性取证脚本**，写在 gitignored 的 `.tmp/` 里、**不在仓库中**：
 #   .tmp/zz_p4_on_disk_control.py  改真文件 → 跑守卫子进程 → finally 按字节还原（9 轮，红 1–11 条）
@@ -137,7 +162,19 @@ python -m unittest src.test.test_sandbox_hardening        # 12  沙箱加固：s
 python -m src.test.test_memory_layer                    # 34
 ```
 
-发现式全量运行是 **632 项，0 红 0 skip**（2026-10-25 实测，含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项、P6 收口第三项 `test_sandbox_read_truncation` 新增 11 项、P6 收口第四项 `test_sandbox_execute_timeout` 新增 32 项、测试环境清理 `test_env_sanitizer` 新增 10 项），
+发现式全量**用例数 640 项**（2026-10-26）。`Ran` 的数字取决于 Docker 是否在跑，
+**报的时候要连前提一起说**：
+
+| 环境 | 输出 | 差在哪 |
+|---|---|---|
+| Docker 在跑 | `Ran 640 tests … OK` | 用例数 = `Ran`，0 skip |
+| Docker 没跑（今天实测） | `Ran 636 tests … OK (skipped=1)` | `TestRealContainerE2E` 的 4 条真容器对照被类级 `setUpClass` 一次 `skipTest` 折成 1 条，**不进 `Ran`** |
+
+`640 = 632（10-25 的 632）+ 5（test_sandbox_bootstrap）+ 3（test_module_syntax）`；
+而 10-25 的 632 = 590 + 32 + 10，完整链条见 `docs/AUTH_DESIGN.md` 10.12.4。
+640 这个数今天由用例数对平得出（Docker 未起，没能跑出 `Ran 640`），起来后以 `Ran` 复验。
+
+含 P3 新增 88 项、P4 新增 48 项、P5 新增 43 项、P6 新增 24 项、P6 收口第三项 `test_sandbox_read_truncation` 新增 11 项、P6 收口第四项 `test_sandbox_execute_timeout` 新增 32 项、测试环境清理 `test_env_sanitizer` 新增 10 项、bootstrap 预算与失败留痕 `test_sandbox_bootstrap` 新增 5 项、全仓语法冒烟 `test_module_syntax` 新增 3 项，
 另有记忆层 34 项：
 
 ```bash

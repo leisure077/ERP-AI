@@ -395,7 +395,11 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 
 ### 离线回归
 
-全量发现式运行 **632 项，0 红 0 skip**（2026-10-25 实测，`python -m unittest discover -s src/test -t .`；
+全量发现式运行 **640 项**（用例数，`python -m unittest discover -s src/test -t .`）。
+今天的实测输出是 **`Ran 636 … OK (skipped=1)`**——因为 Docker Desktop 没在跑，
+`TestRealContainerE2E` 的 4 条真容器对照被类级 `skipTest` 折叠、不进 `Ran`；
+**Docker 在跑时是 `Ran 640 … OK`，0 skip**（10-25 同款环境下实测为 632，本次 +8，
+所以 640 由用例数对平得出，等 Docker 起来后以 `Ran` 复验）。口径见 `docs/AUTH_DESIGN.md` 10.12.4。
 其中 P3 出站守卫新增 88 项：`test_ssrf_net_guard` 38 + `test_archive_defense` 28 + `test_skill_command_quoting` 22，
 P4 契约守卫新增 48 项：正向 28 + 进程内反向对照 20，
 P5 下载归属新增 43 项：`test_download_ownership` 36（含进程内反向对照 6）+ `test_download_traversal` +2 +
@@ -403,7 +407,9 @@ P5 下载归属新增 43 项：`test_download_ownership` 36（含进程内反向
 P6 容器侧技能面与沙箱加固新增 24 项：`test_container_skill_surface` 12 + `test_sandbox_hardening` 12，
 P6 收口第三项 `read_file` 截断可见性新增 11 项：`test_sandbox_read_truncation`，
 P6 收口第四项 `execute(timeout=)` 真正生效新增 32 项：`test_sandbox_execute_timeout`，
-测试环境清理（超长环境变量 + 静默失效的 `symlink_to`）新增 10 项：`test_env_sanitizer`），
+测试环境清理（超长环境变量 + 静默失效的 `symlink_to`）新增 10 项：`test_env_sanitizer`，
+bootstrap 的预算与失败留痕新增 5 项：`test_sandbox_bootstrap`，
+全仓语法冒烟（含没被 import 的模块）新增 3 项：`test_module_syntax`），
 另有记忆层 34 项需按模块运行、前端三条纯 TS 检查（`npm run check:citations` 17 项 /
 `npm run check:stream-error` 21 项 / `npm run check:history` 45 项）。下面按文件列出的条数只是入口指引，已落后于实际
 （如 `test_adapters` 现为 37 项），以全量运行为准：
@@ -434,6 +440,8 @@ python -m unittest src.test.test_sandbox_hardening        # 12  seccomp 传内�
 python -m unittest src.test.test_sandbox_read_truncation   # 11  read_file 截断可见 + edit_file 拒绝写回残缺内容
 python -m unittest src.test.test_sandbox_execute_timeout   # 32  execute(timeout=) 真生效：容器内 timeout 包装 + 双判据 + 参数校验
 python -m unittest src.test.test_env_sanitizer             # 10  测试环境清理本身（超长环境变量 + 复原路径不再抛）
+python -m unittest src.test.test_sandbox_bootstrap         # 5   运行时 bootstrap：安装类命令必须显式给预算 + 失败必须留痕
+python -m unittest src.test.test_module_syntax             # 3   冒烟：仓库每个 .py 都要能编译（含没被 import 的）
 python -m src.test.test_memory_layer                   # 34  三层记忆
 cd frontend && npm run check:citations                 # 17  引用归一化与告警（纯 TS 模块编译后跑）
 cd frontend && npm run check:stream-error              # 21  SSE 解析 + useChat 的 error 分支接线
