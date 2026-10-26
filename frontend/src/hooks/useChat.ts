@@ -108,7 +108,14 @@ export function useChat() {
 
         case "interrupt":
           setInterrupted(true);
-          setInterruptData(event.data);
+          // 后端 SSE 是**扁平结构**（`interrupt_type` / `tool_name` / `order_data` 都在顶层），
+          // 而早期这里读的是 `event.data` —— 那个字段根本不存在，于是 interruptData 恒为
+          // undefined，`ChatArea` 里 `interrupted && interruptData` 永远不成立，
+          // **审批卡一次都渲染不出来**（后端 interrupt 事件是发的，只是前端没接住）。
+          // 现在两种形状都认：将来后端若包了 `data` 也能用。
+          setInterruptData(
+            ((event as unknown as { data?: InterruptData }).data ?? event) as InterruptData
+          );
           break;
 
         case "thinking":

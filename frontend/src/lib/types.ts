@@ -30,7 +30,11 @@ export interface SSEToolEndEvent {
 export interface SSEInterruptEvent {
   type: "interrupt";
   interrupt_type: "hitl_approval" | "order_info_supplement";
-  data: InterruptData;
+  //: 可选：后端目前的 SSE 是**扁平结构**（interrupt_type/tool_name/order_data 都在顶层），
+  //: 没有 data 字段。这里保留可选是为了兼容将来若改成嵌套包装的形态。
+  //: 读取处必须写成 `event.data ?? event`，否则会像以前那样拿到 undefined，
+  //: 导致审批卡永远不渲染（`docs/AUTH_DESIGN.md` 10.14）。
+  data?: InterruptData;
 }
 
 // ===== 引用溯源 =====
