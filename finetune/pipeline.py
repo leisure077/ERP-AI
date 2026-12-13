@@ -117,11 +117,42 @@ def main() -> None:
     )
     parser.add_argument("--holdout", type=float, default=0.30)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="如果该步的产物已存在则跳过（不会无提示覆盖）",
+    )
     args = parser.parse_args()
 
     print_business_context()
     print(f"开始时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     t0 = time.time()
+
+    # 各 step 的产物检查点（用于 --skip-existing）
+    STEP_ARTIFACTS = {
+        "data": [
+            "finetune/train_pairs.json",
+            "finetune/test_set.json",
+            "finetune/split_manifest.json",
+        ],
+        "train": [
+            "finetune/my_bge_finetuned/train_config.json",
+        ],
+        # eval / deploy 是即时动作，无持久产物，永不跳过
+    }
+
+    def artifacts_exist(step_name: str) -> bool:
+        """检查某 step 的所有产物是否都存在。
+        eval / deploy 是即时动作，没有持久产物 —— 返回 False 表示永不跳过。
+        """
+        artifacts = STEP_ARTIFACTS.get(step_name)
+        if not artifacts:
+            return False  # 没有定义产物 → 永不跳过
+        for relpath in artifacts:
+            fullpath = os.path.join(PROJECT_ROOT, relpath)
+            if not os.path.exists(fullpath):
+                return False
+        return True
 
     steps_to_run = {
         "data": step_data,
@@ -134,6 +165,9 @@ def main() -> None:
 
     failed = []
     for name, fn in steps_to_run.items():
+        if args.skip_existing and artifacts_exist(name):
+            print(f"\n⏭️  Step '{name}' 产物已存在，--skip-existing 跳过")
+            continue
         if name == "data":
             ok = fn(args.holdout, args.seed)
         else:

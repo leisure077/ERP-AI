@@ -349,6 +349,35 @@ MCP Server 必须先于 Backend 启动 —— Agent 初始化时要连它加载�
 `npx next dev --webpack -H 127.0.0.1`）。
 完整环境说明、测试命令与已知坑见 [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md)。
 
+## Embedding 微调流水线 (`finetune/`)
+
+RAG 检索层的 BGE Embedding 领域微调，独立于主服务运行，**不修改 `src/` 下任何代码**。
+
+- **数据管道**：从 `evals/business/dataset.py` 的 45 条业务用例自动提取 `(query, positive)` 训练对，三层实体匹配 fallback（编码 regex → 中文名严格边界匹配 → 数字 ID 反查 / 效期窗口判断），case 粒度 holdout 切分（seed=42，泄露自检零交集）
+- **训练**：`sentence-transformers + PyTorch`，Loss = `MultipleNegativesRankingLoss`（BGE 官方推荐，in-batch negatives 自动生成负样本），对 `BAAI/bge-base-zh-v1.5` 中文模型做 3 epoch 微调
+- **评估**：Recall@1/3/5（13 条独立 holdout 测试集），泄露自检脚本自动验证 train/test 零交集
+- **部署**：微调产物为 `sentence-transformers` 标准目录结构，RAG 服务改一行模型路径即可替换，FAISS 索引 / 编码 / 检索接口全不变
+
+一键跑通四步：
+
+```powershell
+python finetune/pipeline.py --step all
+# Step 1/4 造数据 → Step 2/4 训练 → Step 3/4 评估 → Step 4/4 部署验证
+```
+
+### 关键产出
+
+| 文件 | 说明 |
+|---|---|
+| `finetune/pipeline.py` | 统一入口（四步串联 + 30 秒面试介绍打印） |
+| `finetune/make_training_data.py` | 数据管道（三层 fallback + supplier 反查） |
+| `finetune/bge_finetune.py` | 训练脚本（Loss / 超参可配） |
+| `finetune/evaluate.py` | Recall@K 评估（独立 holdout + 泄露自检） |
+| `finetune/deploy_demo.py` | 部署验证（基线 vs 微调同代码跑两次） |
+| `finetune/my_bge_finetuned/` | 🏆 **微调模型产物**（`sentence-transformers` 标准目录，不入库） |
+
+详细技术设计、数据切分说明与踩坑清单见 [`finetune/README.md`](finetune/README.md)。
+
 ## 评测现状
 
 > ⚠️ **下面两组跑分数字对应的是"自然键迁移之前"的工具契约（2026-10-23 早些时候）。**
