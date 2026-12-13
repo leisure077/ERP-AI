@@ -1,0 +1,9 @@
+# BGE Embedding 微调专用依赖
+# 与项目主 requirements.txt 分离，按需安装即可，不影响生产环境
+# 安装：pip install -r finetune/requirements_finetune.txt
+
+torch>=2.1.0
+sentence-transformers>=3.0.0
+faiss-cpu>=1.7.4
+numpy>=1.24.0
+tqdm>=4.66.0
