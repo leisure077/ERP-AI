@@ -148,3 +148,14 @@ INTERRUPT_ON_TOOLS: dict[str, dict | bool] = {
         for name, config in INTERRUPT_OPTIONAL_TOOLS.items()
     },
 }
+
+# ============ RAG 领域知识库检索配置 ============
+# USE_VECTOR_RETRIEVAL=false（默认）：knowledge_search 工具用 BM25 关键词检索，
+#   不加载 BGE 模型。MCP server 启动时 knowledge_search 工具仍会注册，
+#   只是内部走 BM25 分支。
+# USE_VECTOR_RETRIEVAL=true：加载 finetune/my_bge_finetuned/ 微调模型，
+#   在 finetune/erp_corpus.json 上做 BGE 向量检索。
+#   若模型目录不存在会自动降级 BM25 并打 WARN 日志，不会崩。
+USE_VECTOR_RETRIEVAL = _env_bool("USE_VECTOR_RETRIEVAL", False)
+VECTOR_CORPUS_RELPATH = "finetune/erp_corpus.json"
+VECTOR_MODEL_RELPATH = "finetune/my_bge_finetuned"
