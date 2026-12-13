@@ -149,6 +149,78 @@ finetune/
 
 ---
 
+## MCP 落地：knowledge_search 工具（线上消费方）
+
+微调产物不只是本地 demo——已接入项目 MCP Server，作为独立的 `knowledge_search` 工具被 Agent 调用。
+
+### 架构
+
+```
+Agent (LangGraph) 
+  │ 精确查询 item_get / supplier_check / stock_query 搞不定
+  │ （比如模糊描述、跨实体关联查询、领域概念理解）
+  ▼
+knowledge_search(query, k)        ← MCP 工具（src/mcp_server/tools/knowledge_tools.py）
+  │ 内部：KnowledgeRetriever
+  │   USE_VECTOR_RETRIEVAL=true  → BGE 向量检索（加载 my_bge_finetuned/）
+  │   USE_VECTOR_RETRIEVAL=false → BM25 关键词检索（兜底，默认）
+  ▼
+erp_corpus.json（21 条物料/供应商/批次）
+```
+
+### 开关控制
+
+```powershell
+# 开关关（默认，零风险）
+# MCP Server 注册 knowledge_search 工具，但内部走 BM25 关键词分支
+# 不需要 BGE 模型，启动零阻塞，和原有 BM25 行为完全一致
+
+# 开关开
+USE_VECTOR_RETRIEVAL=true python src/mcp_server/server_main.py
+# 自动加载 finetune/my_bge_finetuned/，在 corpus 上做 BGE 向量检索
+# 模型目录不存在时自动降级 BM25 + WARN 日志（不崩）
+```
+
+### 返回格式
+
+```json
+{
+  "query": "危化品资质怎么查",
+  "mode": "vector",           // "vector" | "bm25"
+  "total": 5,
+  "results": [
+    {"id": "s4", "text": "供应商编码 EVAL-SUP-202...危化品经营资质：具备...", "score": 0.5345},
+    {"id": "s7", "text": "...", "score": 0.5233}
+  ]
+}
+```
+
+和 `item_get` / `supplier_check` 等精确查询的差异：**knowledge_search 返回的是语义检索候选**（text + score，不保证实体字段完整），需要 LLM 自己判断用哪条。Agent 应先用精确查询，拿不到或结果不完整再用 knowledge_search 补充。
+
+### 回滚
+
+```powershell
+# 最快：改环境变量重启
+USE_VECTOR_RETRIEVAL=false python src/mcp_server/server_main.py
+
+# 或还原代码
+git checkout src/mcp_server/server_main.py
+git checkout src/mcp_server/tools/knowledge_tools.py
+git checkout src/agent/knowledge_retriever.py
+git checkout src/agent/config.py
+```
+
+### 新增文件清单
+
+| 文件 | 作用 |
+|---|---|
+| `src/agent/knowledge_retriever.py` | KnowledgeRetriever 门面（向量/BM25 双路径） |
+| `src/mcp_server/tools/knowledge_tools.py` | knowledge_search MCP 工具注册 |
+| `src/agent/config.py` (+3 行) | USE_VECTOR_RETRIEVAL 开关 + corpus/model 路径 |
+| `src/mcp_server/server_main.py` (+3 行) | import + register + instructions 更新 |
+
+---
+
 ## 简历上怎么写（等跑完把真实数字填进去）
 
 > 基于 PyTorch + sentence-transformers 框架，对 BAAI/bge-base-zh-v1.5 进行 ERP 领域对比学习微调（Loss: MultipleNegativesRankingLoss），使用 case 粒度 holdout 切分确保评估集独立性。在**独立测试集**（N 条 query）上，Recall@5 从基线 X% 提升至 Y%（+Z%）。
