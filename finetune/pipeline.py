@@ -52,34 +52,41 @@ def run_python(script_relpath: str, args: list[str]) -> int:
 
 
 def step_data(holdout: float, seed: int) -> bool:
-    """Step 1: 从 evals/business/dataset.py 造 (query, positive) 训练对。"""
-    step_header("构造训练/评估数据（三层实体匹配 holdout 切分）", 1, 4)
+    """Step 1: 从 evals/business/dataset.py 造 (query, positive) 训练对 + val 切分。"""
+    step_header("构造训练/验证/评估数据（三层实体匹配 holdout + val 切分）", 1, 5)
     rc = run_python(
         "finetune/make_training_data.py",
-        ["--holdout", str(holdout), "--seed", str(seed)],
+        ["--holdout", str(holdout), "--val_ratio", "0.20", "--seed", str(seed)],
     )
     return rc == 0
 
 
+def step_tune() -> bool:
+    """Step 2: Optuna AutoML 超参搜索（用 val_pairs 选，test_set 全程不碰）。"""
+    step_header("AutoML 超参搜索（Optuna，val Recall@1 选方向）", 2, 5)
+    rc = run_python("finetune/tune.py", ["--trials", "8"])
+    return rc == 0
+
+
 def step_train() -> bool:
-    """Step 2: BGE 对比学习微调（MultipleNegativesRankingLoss）。"""
-    step_header("BGE Embedding 微调（sentence-transformers + PyTorch）", 2, 4)
+    """Step 3: BGE 对比学习微调（MultipleNegativesRankingLoss，自动读 tune_result.json）。"""
+    step_header("BGE Embedding 微调（sentence-transformers + PyTorch）", 3, 5)
     args = ["--base_model", LOCAL_BGE_PATH] if os.path.isdir(LOCAL_BGE_PATH) else []
     rc = run_python("finetune/bge_finetune.py", args)
     return rc == 0
 
 
 def step_eval() -> bool:
-    """Step 3: Recall@1/3/5 评估（独立 holdout 测试集）。"""
-    step_header("Recall@K 评估（独立 holdout 13 条测试集）", 3, 4)
+    """Step 4: Recall@1/3/5 评估（独立 holdout 测试集，选完超参后才评）。"""
+    step_header("Recall@K 评估（独立 holdout 测试集）", 4, 5)
     args = ["--base_model", LOCAL_BGE_PATH] if os.path.isdir(LOCAL_BGE_PATH) else []
     rc = run_python("finetune/evaluate.py", args)
     return rc == 0
 
 
 def step_deploy() -> bool:
-    """Step 4: 部署验证（模型路径零成本替换为微调产物）。"""
-    step_header("部署验证（模型路径替换，接口不变）", 4, 4)
+    """Step 5: 部署验证（模型路径零成本替换为微调产物）。"""
+    step_header("部署验证（模型路径替换，接口不变）", 5, 5)
     rc = run_python("finetune/deploy_demo.py", [])
     return rc == 0
 
@@ -111,9 +118,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="BGE Embedding 微调流水线")
     parser.add_argument(
         "--step",
-        choices=["all", "data", "train", "eval", "deploy"],
+        choices=["all", "data", "tune", "train", "eval", "deploy"],
         default="all",
-        help="跑哪一步（默认 all = 四步全跑）",
+        help="跑哪一步（默认 all = 五步全跑）",
     )
     parser.add_argument("--holdout", type=float, default=0.30)
     parser.add_argument("--seed", type=int, default=42)
@@ -132,8 +139,12 @@ def main() -> None:
     STEP_ARTIFACTS = {
         "data": [
             "finetune/train_pairs.json",
+            "finetune/val_pairs.json",
             "finetune/test_set.json",
             "finetune/split_manifest.json",
+        ],
+        "tune": [
+            "finetune/tune_result.json",
         ],
         "train": [
             "finetune/my_bge_finetuned/train_config.json",
@@ -156,6 +167,7 @@ def main() -> None:
 
     steps_to_run = {
         "data": step_data,
+        "tune": step_tune,
         "train": step_train,
         "eval": step_eval,
         "deploy": step_deploy,

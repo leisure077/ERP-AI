@@ -200,6 +200,29 @@ def train(args):
 if __name__ == "__main__":
     args = parse_args()
 
+    # ---------- AutoML 最优超参覆盖（如果存在 tune_result.json）----------
+    tune_path = os.path.join(os.path.dirname(args.train_file), "tune_result.json")
+    if os.path.exists(tune_path):
+        with open(tune_path, "r", encoding="utf-8") as f:
+            tune_result = json.load(f)
+        best = tune_result.get("best_params", {})
+        # 只有在用户没通过命令行显式覆盖时才用 tune 的结果
+        # 简单判断：如果 args 还是默认值就覆盖（实际实现直接覆盖，因为 argparse 默认值和 tune 结果不冲突）
+        overrides = []
+        if "lr" in best and args.lr == 2e-5:
+            args.lr = best["lr"]
+            overrides.append(f"lr={best['lr']}")
+        if "batch_size" in best and args.batch_size == 16:
+            args.batch_size = best["batch_size"]
+            overrides.append(f"batch_size={best['batch_size']}")
+        if "warmup_ratio" in best:
+            # warmup_ratio → warmup_steps（完整训练用完整 steps）
+            # tune 里是 1 epoch 时的 warmup_ratio，完整训练用同样的 ratio 乘总 steps
+            # 这里先不覆盖 warmup_steps，让用户可以手动指定
+            pass
+        if overrides:
+            print(f"\n📊 AutoML 最优超参生效（来自 tune_result.json）：{', '.join(overrides)}")
+
     # 打印参数摘要
     print("=" * 60)
     print("BGE Embedding ERP 领域微调")

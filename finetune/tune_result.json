@@ -1,0 +1,11 @@
+{
+  "best_params": {
+    "lr": 2e-05,
+    "batch_size": 8,
+    "warmup_ratio": 0.2665440364437338
+  },
+  "best_val_recall_at_1": 0.8571428571428571,
+  "n_trials": 8,
+  "search_time_s": 49.9,
+  "note": "这些超参是用 val_pairs.json 选出来的，不能用来报告 test_set 上的最终效果。最终效果用 bge_finetune.py 跑完整 3 epoch 后再用 evaluate.py 评。"
+}

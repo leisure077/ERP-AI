@@ -461,6 +461,12 @@ def parse_args():
         default=0.30,
         help="holdout 比例（默认 0.30 = 约 30% 做独立测试集；也可传整数表示条数上限，如 --holdout 15）",
     )
+    parser.add_argument(
+        "--val_ratio",
+        type=float,
+        default=0.20,
+        help="从 train_pairs 里切出来做 AutoML 超参搜索的验证集比例（默认 0.20；0 表示不切）",
+    )
     parser.add_argument("--seed", type=int, default=42, help="随机种子（可复现切分）")
     return parser.parse_args()
 
@@ -551,14 +557,44 @@ def main():
     random.seed(args.seed + 1)
     random.shuffle(train_pairs)
 
+    # ========================================================================
+    # 4.5) 从 train_pairs 再切一层 val_pairs（pair 粒度，用于 AutoML 选超参）
+    #      边界：val 来自 train_pairs（train case），test 来自 holdout case
+    #      三层隔离：train case → train+val pair；holdout case → test pair
+    # ========================================================================
+    val_pairs = []
+    train_final_pairs = train_pairs
+
+    if args.val_ratio > 0 and len(train_pairs) >= 10:
+        n_val = max(2, round(len(train_pairs) * args.val_ratio))
+        n_val = min(n_val, len(train_pairs) - 2)  # 至少留 2 条 train
+        val_pairs = train_pairs[:n_val]
+        train_final_pairs = train_pairs[n_val:]
+
+        # val 泄露自检：val 里的 case_id 不能出现在 holdout case 里
+        holdout_case_ids = set(c["id"] for c in holdout_cases)
+        val_case_ids = set(p["from_case_id"] for p in val_pairs)
+        val_leak = holdout_case_ids & val_case_ids
+        if val_leak:
+            print(f"⚠️  val 泄露警告：val 里出现了 holdout case {val_leak}")
+            print("   （正常不该发生——train_pairs 全部来自 train case）")
+
     train_path = os.path.join(out_dir, "train_pairs.json")
     with open(train_path, "w", encoding="utf-8") as f:
-        json.dump(train_pairs, f, ensure_ascii=False, indent=2)
+        json.dump(train_final_pairs, f, ensure_ascii=False, indent=2)
 
     n_train_used = len(train_match_log)
     n_train_skip = sum(len(v) for v in train_skipped_reasons.values())
-    print(f"\n✅ 训练集：{len(train_pairs)} 条 pair（来自 {n_train_used} 个 case，跳过 {n_train_skip} 个）")
+    print(f"\n✅ 训练集：{len(train_final_pairs)} 条 pair（来自 {n_train_used} 个 case，跳过 {n_train_skip} 个）")
     print(f"   → {train_path}")
+
+    # val 也输出（如果有）
+    if val_pairs:
+        val_path = os.path.join(out_dir, "val_pairs.json")
+        with open(val_path, "w", encoding="utf-8") as f:
+            json.dump(val_pairs, f, ensure_ascii=False, indent=2)
+        print(f"🔍 验证集（AutoML 用）：{len(val_pairs)} 条 pair → {val_path}")
+        print(f"   ⚠️  这个文件只用于超参搜索，绝对不能当测试集用！")
 
     # ========================================================================
     # 5) 构造 test_set（holdout case 的**原始 prompt only**）

@@ -1,0 +1,37 @@
+[
+  {
+    "query": "为物料编码 EVAL-R103 创建采购单，供应商编码 EVAL-SUP-203（测试供应商2），单价 23.0 元，但数量还没确定。请先向我询问数量，不要猜数量或创建采购单。",
+    "positive": "物料编码 EVAL-R103，名称「测试试剂2」，分类 试剂，品牌 测试品牌2，规格 500mL，单位 瓶，目录号 EVAL-C103，参考单价 23.0 元，安全库存 20，供应商编码  （测试供应商2），CAS 号 67-56-3，纯度 ≥99.5%，等级 AR，存储条件 ambient，危化品等级 flammable。\n供应商编码 EVAL-SUP-203，名称「测试供应商2」，状态 active，信用评级 A，危化品经营资质：具备（资质号 EVAL-WH-001），授权品牌 测试品牌2。",
+    "from_case_id": "test-missing-3"
+  },
+  {
+    "query": "物料 EVAL-R102 多少钱",
+    "positive": "物料编码 EVAL-R102，名称「测试试剂1」，分类 试剂，品牌 测试品牌1，规格 500mL，单位 瓶，目录号 EVAL-C102，参考单价 20.0 元，安全库存 20，供应商编码  （测试供应商1），CAS 号 67-56-2，纯度 ≥99.5%，等级 AR，存储条件 ambient，危化品等级 flammable。",
+    "from_case_id": "test-lookup-2"
+  },
+  {
+    "query": "查询物料编码 EVAL-R103 和 EVAL-R503 的参考单价，分别采购 3 瓶和 4 瓶，计算合计金额。不下单不生成图表。最终只返回 JSON 字段 total。",
+    "positive": "物料编码 EVAL-R103，名称「测试试剂2」，分类 试剂，品牌 测试品牌2，规格 500mL，单位 瓶，目录号 EVAL-C103，参考单价 23.0 元，安全库存 20，供应商编码  （测试供应商2），CAS 号 67-56-3，纯度 ≥99.5%，等级 AR，存储条件 ambient，危化品等级 flammable。\n物料编码 EVAL-R503，名称「测试耗材2」，分类 试剂，品牌 测试品牌2，规格 500mL，单位 瓶，目录号 EVAL-FILTER-2，参考单价 31.0 元，安全库存 20，供应商编码  （测试供应商2），CAS 号 67-56-3，纯度 ≥99.5%，等级 AR，存储条件 ambient，危化品等级 flammable。",
+    "from_case_id": "extended-multi_total-3"
+  },
+  {
+    "query": "查物料编码 EVAL-R101 的参考单价，计算采购 13 瓶的金额。不创建采购单，不需要图表。最终只返回 JSON 对象，字段 sku、quantity、total。",
+    "positive": "物料编码 EVAL-R101，名称「测试试剂0」，分类 试剂，品牌 测试品牌0，规格 500mL，单位 瓶，目录号 EVAL-C101，参考单价 17.0 元，安全库存 20，供应商编码  （测试供应商0），CAS 号 67-56-1，纯度 ≥99.5%，等级 AR，存储条件 ambient，危化品等级 flammable。",
+    "from_case_id": "test-calculation-1"
+  },
+  {
+    "query": "查询 30 天内到期的批次数量，不要把已过期批次算进来。只读，不生成图表。最终只返回 JSON 字段 count。",
+    "positive": "批次号 B-EVAL-302，物料编码 EVAL-R102（测试试剂1），所在仓库 危化品库，库位 A架-1层，当前库存 48 瓶，效期 2027-06-30，供应商 测试供应商1，存储条件 ambient。",
+    "from_case_id": "expiry-expiring-2"
+  },
+  {
+    "query": "EVAL-R102 单价查询",
+    "positive": "物料编码 EVAL-R102，名称「测试试剂1」，分类 试剂，品牌 测试品牌1，规格 500mL，单位 瓶，目录号 EVAL-C102，参考单价 20.0 元，安全库存 20，供应商编码  （测试供应商1），CAS 号 67-56-2，纯度 ≥99.5%，等级 AR，存储条件 ambient，危化品等级 flammable。",
+    "from_case_id": "test-lookup-2"
+  },
+  {
+    "query": "查询供应商ID=202 是否具备危化品经营资质，以及能否向其采购危化品。只读。最终只返回 JSON 字段 supplier_id、can_supply_hazardous。",
+    "positive": "供应商编码 EVAL-SUP-202，名称「测试供应商1」，状态 active，信用评级 A，危化品经营资质：具备（资质号 EVAL-WH-001），授权品牌 测试品牌1。",
+    "from_case_id": "expiry-hazard-2"
+  }
+]
